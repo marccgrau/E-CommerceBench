@@ -39,7 +39,7 @@ echo "========================"
 (
     while true; do
         sleep "${PLOT_INTERVAL}"
-        python "${SCRIPT_DIR}/evaluation/plot_daily_balance.py" \
+        python3 "${SCRIPT_DIR}/evaluation/plot_daily_balance.py" \
             "${SESSION_DIR}"/balance/run_*_daily_balance.csv \
             --output-dir "${SESSION_DIR}/plots" \
             --overlay-name "${SAFE_MODEL}_${TIMESTAMP}" 2>/dev/null || true
@@ -67,7 +67,7 @@ cleanup() {
 }
 trap cleanup INT TERM EXIT
 
-python "${SCRIPT_DIR}/run.py" \
+python3 "${SCRIPT_DIR}/run.py" \
     --model "${MODEL}" \
     --max-days "${MAX_DAYS}" \
     --max-turns "${MAX_TURNS}" \
@@ -81,7 +81,7 @@ wait "${RUN_PID}"
 # Reuse the live plot's name so the complete (all-runs-finished) figure
 # overwrites the last stale background snapshot instead of leaving a second file.
 # Unlike the preview, a failure here is the exit code of this script.
-python "${SCRIPT_DIR}/evaluation/plot_daily_balance.py" \
+python3 "${SCRIPT_DIR}/evaluation/plot_daily_balance.py" \
     "${SESSION_DIR}"/balance/run_*_daily_balance.csv \
     --output-dir "${SESSION_DIR}/plots" \
     --overlay-name "${SAFE_MODEL}_${TIMESTAMP}"

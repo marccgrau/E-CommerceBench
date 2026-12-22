@@ -1489,10 +1489,10 @@ class Launchers(Case):
             scripted(capped)
 
     def shell(self, failing=None):
-        """Run run.sh with a stand-in for python that fails for one script."""
+        """Run run.sh with a stand-in for python3 that fails for one script."""
         bin_ = self.root / "bin"
         bin_.mkdir(exist_ok=True)
-        stub = bin_ / "python"
+        stub = bin_ / "python3"
         stub.write_text(f'#!/bin/bash\necho "CALL $*"\n[[ "$1" != *"{failing}" ]] || exit 3\n')
         stub.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith("BENCHMARK_")}
