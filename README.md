@@ -452,7 +452,7 @@ python run.py --model claude-opus-4-8 --org-form m-form --board-mode b1 --seed 7
 python run.py --model claude-opus-4-8 --org-form u-form --board-mode b1 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form u-form --board-mode b2 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form u-form --board-mode b3 --seed 7 --max-days 10
-BENCHMARK_MODEL=gemini-3.5-flash BENCHMARK_MAX_LLM_CALLS=22000 bash run.sh
+BENCHMARK_MODEL=gemini-3.5-flash bash run.sh                         # one year, with plots
 ```
 
 Solo and teams share a daily cap of 20 tool calls. The coordinator rotates
@@ -514,11 +514,36 @@ marked unverified, as the author's private memo `latest_rejected_draft`. That
 memo replaces the previous draft, or the oldest note if all 20 memos are in use.
 Malformed posts are refused as in B2 and not saved.
 
+[Stage 0](docs/specs/08-eval-and-stage0-smoke.md) checks a model before longer runs.
+It runs the offline tests, then one 10-day run of each of the eight cells with
+live calls. It passes only if every run finishes cleanly and, in all six board
+cells, an agent read a teammate's post. `stage0_report.json` lists the result per
+cell. `--scripted-only` stops after the tests and costs nothing.
+
+```bash
+python evaluation/stage0_smoke.py --model gemini-3.5-flash --seed 100 --output-dir log/stage0
+```
+
+`run_matrix.py` launches the paired experiment, one run after the other. Stage 1
+is one seed of all eight cells over 90 days, Stage 2 three seeds, and Stage 3
+three fresh seeds over 365 days of the five cells that Stage 2 selects. Each
+stage writes a manifest of its settings and seeds, and a summary as JSON and CSV.
+Every `--output-dir` has to be new.
+
+```bash
+python evaluation/run_matrix.py --stage 1 --models M1 M2 --seeds 1 --output-dir log/stage1
+python evaluation/run_matrix.py --stage 2 --models M1 M2 --seeds 1 2 3 --output-dir log/stage2
+python evaluation/run_matrix.py --stage 3 --models M1 M2 --seeds 4 5 6 --output-dir log/stage3 --stage2-dir log/stage2
+```
+
 Use [a job file](docs/model_providers.md#multi-agent-jobs) to set roles,
 models and tool access. `--seed` overrides the job seed (default 20260122).
 Run `i` adds `i` to that seed. `--max-turns` optionally limits replies across
-all agents. `--max-token-capacity` can lower the 128,000-token limit, which
-includes the output reservation.
+all agents, and has to be over 7,300 for a year. A run that hits the limit, or in
+which a supplier or provider reply had to be replaced, exits with an error.
+`--plot-negotiations` draws one chart per supplier when the run ends.
+`--max-token-capacity` can lower the 128,000-token limit, which includes the
+output reservation.
 
 Each session writes per-run balances, observations, messages, usage and
 metrics under `log/<timestamp>_<model>/` or `--log-dir`. Use a fresh directory
@@ -527,14 +552,21 @@ for each session. Balance files distinguish daily `close` from `post_freeze` and
 in metadata because insolvency can occur on the last day.
 
 Run the offline tests with
-`python -m unittest tests.test_write_gated_board_b3 tests.test_typed_schema_board_b2 tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
+`python -m unittest tests.test_eval_and_stage0 tests.test_write_gated_board_b3 tests.test_typed_schema_board_b2 tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
 
 Analysis of a finished run:
 
 ```bash
 python evaluation/plot_daily_balance.py log/<session>/balance/run_*_daily_balance.csv --output-dir log/<session>/
-python evaluation/extract_chatbox.py log/<session>/trajectories/run_0_messages.jsonl   # per-supplier dialogue
+python evaluation/extract_chatbox.py log/<session>/     # per-supplier dialogue
+python evaluation/compare_runs.py log/<session>/ --csv runs.csv --json report.json
 ```
+
+`compare_runs.py` scores all runs below the given directories: wealth, drawdown,
+survival, fraud, negotiation, returns, token and call efficiency, and board use.
+It refuses to compare anything if one run is incomplete, inconsistent, duplicated
+or had a replaced reply, and names each problem. A ratio without a denominator is
+`null`. The formulas are in `evaluation/metrics.py`.
 
 ## Repository Structure
 
@@ -545,7 +577,7 @@ board/            shared team board: entries, typed schema, write gate, read cur
 tools/            the 17 base tools the agent acts through, plus two for the board
   opponent/       negotiation: kernel, per-(supplier,SKU) instances, fraud, metrics
 data/             products, suppliers, categories, events, promotions
-evaluation/       plotting and log-analysis scripts
+evaluation/       scoring, Stage 0 and matrix launchers, plotting and log extraction
 docs/             model_providers.md — how to configure a model
 ```
 

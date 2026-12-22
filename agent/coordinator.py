@@ -103,8 +103,11 @@ def _generate(agent, manager, round_):
         reply,
         round_,
         input_tokens_counted=used,
+        board_tokens_counted=manager.board_tokens(agent, used),
         output_reserve=request.output_reserve,
         latency_s=monotonic() - start,
     )
+    if reply.get("reasoning_fallback"):
+        manager.log_event("responses_reasoning_fallback", agent, round_)
     _add(manager, agent, reply["message"], round_)
     return reply

@@ -1,175 +1,117 @@
 #!/usr/bin/env python3
-"""Extract per-supplier chatbox conversations from messages JSONL files.
+"""Split the messages log of each run into one JSONL file per supplier.
 
-Saves the original JSON lines verbatim (preserving reasoning_content, content,
-tool_calls, etc.). For each run, creates a subfolder with one JSONL file per
-supplier containing:
-  - assistant messages where the agent calls `chatbox` to that supplier
-  - tool results carrying the supplier's reply (message == "message_sent" or
-    "supplier_bankrupt"); the reply body is in the same result under
-    "supplier_reply".
+A file holds the original lines, unchanged and in order: the assistant messages that call
+`chatbox` for that supplier and the tool results that carry its reply. A result belongs to the
+call with the same run, agent and call ID. Two agents can use the same ID.
 
-Note: the `chatbox` tool is synchronous — the supplier's reply is returned in
-the SAME tool result as the agent's outgoing message, matched here by
-tool_call_id. (Earlier versions used a separate `send_email`/`email_sent` tool
-plus a distinct inbox message; that schema no longer exists.)
+Older logs also parse. They name no agent, address a supplier with `to_email`, or send one
+message to several `uids` and get back one result with a `responses` list.
 """
 
 import argparse
 import json
-import os
 import re
-import glob
+import sys
+from pathlib import Path
+
+REPLIES = ("message_sent", "supplier_bankrupt", "broadcast_sent")
 
 
-def clean_for_json_parse(raw: str) -> str:
-    """Strip <system_warning> tags so the inner JSON can be parsed."""
-    return re.sub(
-        r"<system_warning>.*?</system_warning>", "", raw, flags=re.DOTALL
-    ).strip()
+def recipients(arguments):
+    """The suppliers a call addresses. A model can send malformed arguments, which reach nobody."""
+    try:
+        args = json.loads(arguments)
+    except ValueError:
+        return []
+    if not isinstance(args, dict):
+        return []
+    found = []
+    for to in filter(None, map(args.get, ("uid", "uids", "to_email"))):
+        found += re.findall(r"[^,\s]+", to) if isinstance(to, str) else to
+    return [u for u in found if isinstance(u, str)]
 
 
-def extract_chatbox_conversations(lines: list[str]) -> dict[str, list[str]]:
-    """Return {supplier_email: [raw_json_line, ...]} in message order.
+def parse_result(content):
+    """Older logs can have a warning to the agent appended to the result."""
+    text = re.sub(r"<system_warning>.*?</system_warning>", "", content, flags=re.DOTALL)
+    try:
+        result = json.loads(text)
+    except ValueError:
+        return {}
+    return result if isinstance(result, dict) else {}
 
-    Keys are the supplier contact addresses (the `uid` of each chatbox
-    call); values are the raw chatbox request/reply JSON lines for that supplier.
-    """
-    supplier_lines: dict[str, list[tuple[int, str]]] = {}  # supplier -> [(idx, line)]
-    # Maps tool_call_id -> supplier contact, for matching the chatbox reply
-    tcid_to_supplier: dict[str, str] = {}
 
-    messages = []
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
+def extract_chatbox_conversations(lines, run_name, allow_partial=False):
+    """Return {supplier address: [raw line, ...]} in message order."""
+    conversations = {}
+    calls = {}  # (run, agent, call ID) -> addressed suppliers
+    for number, line in enumerate(lines, 1):
         try:
-            messages.append((line, json.loads(line)))
-        except json.JSONDecodeError:
-            # A truncated / half-flushed line (common when a run is killed
-            # mid-write) must not abort extraction of the whole file — skip it.
+            msg = json.loads(line)
+        except ValueError as e:
+            if allow_partial:  # a killed run can end in half a line
+                continue
+            raise ValueError(f"{run_name}, line {number}: {e}") from e
+        agent, suppliers = msg.get("agent_id", "solo"), []
+        if msg.get("role") == "assistant":
+            for call in msg.get("tool_calls") or ():
+                if call["function"]["name"] == "chatbox":
+                    to = recipients(call["function"]["arguments"])
+                    calls[run_name, agent, call["id"]] = to
+                    suppliers += to
+                else:  # an ID can be used again for another tool
+                    calls.pop((run_name, agent, call["id"]), None)
+        elif msg.get("role") == "tool":
+            suppliers = calls.get((run_name, agent, msg.get("tool_call_id")), [])
+            result = parse_result(msg["content"]) if suppliers else {}
+            if result.get("message") not in REPLIES:
+                continue
+            if "responses" in result:
+                answered = {r.get("uid") for r in result["responses"]}
+                suppliers = [s for s in suppliers if s in answered]
+        for supplier in dict.fromkeys(suppliers):
+            conversations.setdefault(supplier, []).append(line.rstrip("\n") + "\n")
+    return conversations
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("log_dir", type=Path, help="Session directory, e.g. log/<session>")
+    parser.add_argument("--output-dir", "-o", type=Path, help="Defaults to <log_dir>/chatbox")
+    parser.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="Skip unreadable lines and files, to look into a run that was killed",
+    )
+    args = parser.parse_args(argv)
+    output = args.output_dir or args.log_dir / "chatbox"
+    # Older sessions keep the logs at the top level.
+    paths = sorted(args.log_dir.glob("trajectories/run_*_messages.jsonl")) or sorted(
+        args.log_dir.glob("run_*_messages.jsonl")
+    )
+    if not paths:
+        print(f"No run_*_messages.jsonl files in {args.log_dir}", file=sys.stderr)
+        return 1
+    failed = False
+    for path in paths:
+        run_name = path.name.removesuffix("_messages.jsonl")
+        try:
+            with path.open(encoding="utf-8") as fp:
+                found = extract_chatbox_conversations(fp, run_name, args.allow_partial)
+        except (OSError, ValueError, LookupError, TypeError) as e:
+            print(f"{path}: {type(e).__name__}: {e}", file=sys.stderr)
+            failed = True
             continue
-
-    for idx, (raw_line, msg) in enumerate(messages):
-        role = msg.get("role", "")
-
-        # --- Assistant calls chatbox ---
-        if role == "assistant" and msg.get("tool_calls"):
-            for tc in msg["tool_calls"]:
-                func = tc.get("function", {})
-                if func.get("name") != "chatbox":
-                    continue
-                try:
-                    args = json.loads(func["arguments"])
-                except (json.JSONDecodeError, KeyError):
-                    continue
-                # New logs use `uid`; fall back to the legacy `to_email` key so
-                # transcripts recorded before the rename still parse.
-                supplier_uid = args.get("uid", "") or args.get("to_email", "")
-                if not supplier_uid:
-                    continue
-                tc_id = tc.get("id", "")
-                if tc_id:
-                    tcid_to_supplier[tc_id] = supplier_uid
-                supplier_lines.setdefault(supplier_uid, []).append((idx, raw_line))
-
-        # --- Tool results ---
-        if role == "tool":
-            raw_content = msg.get("content", "")
-            tc_id = msg.get("tool_call_id", "")
-            cleaned = (
-                clean_for_json_parse(raw_content)
-                if isinstance(raw_content, str)
-                else ""
-            )
-
-            try:
-                data = (
-                    json.loads(cleaned)
-                    if cleaned
-                    else (raw_content if isinstance(raw_content, dict) else None)
-                )
-            except json.JSONDecodeError:
-                data = None
-
-            if not isinstance(data, dict):
-                continue
-
-            # chatbox result — carries the supplier's reply in the same message.
-            # Associate it with the supplier via the originating tool_call_id.
-            if data.get("message") in ("message_sent", "supplier_bankrupt"):
-                supplier = tcid_to_supplier.get(tc_id)
-                if supplier:
-                    supplier_lines.setdefault(supplier, []).append((idx, raw_line))
-                continue
-
-    # Sort by message index and return raw lines only
-    result: dict[str, list[str]] = {}
-    for supplier, items in supplier_lines.items():
-        items.sort(key=lambda t: t[0])
-        result[supplier] = [line for _, line in items]
-    return result
-
-
-def process_run(jsonl_path: str, output_dir: str):
-    with open(jsonl_path, "r", encoding="utf-8") as f:
-        lines = f.readlines()
-
-    supplier_lines = extract_chatbox_conversations(lines)
-
-    if not supplier_lines:
-        print(f"  No chatbox conversations found in {os.path.basename(jsonl_path)}")
-        return
-
-    os.makedirs(output_dir, exist_ok=True)
-    for supplier, raw_lines in sorted(supplier_lines.items()):
-        safe_name = supplier.replace("/", "_").replace("\\", "_")
-        out_path = os.path.join(output_dir, f"{safe_name}.jsonl")
-        with open(out_path, "w", encoding="utf-8") as f:
-            for line in raw_lines:
-                f.write(line if line.endswith("\n") else line + "\n")
-        print(f"  {safe_name}.jsonl  ({len(raw_lines)} messages)")
-
-
-def main():
-    parser = argparse.ArgumentParser(
-        description="Extract per-supplier chatbox conversations from benchmark logs."
-    )
-    parser.add_argument(
-        "log_dir", help="Path to the log directory (e.g. log/20260529_133115_gpt-5)"
-    )
-    parser.add_argument(
-        "--output-dir",
-        "-o",
-        default=None,
-        help="Output base directory. Defaults to <log_dir>/chatbox_conversations/",
-    )
-    args = parser.parse_args()
-
-    log_dir = args.log_dir.rstrip("/")
-    output_base = args.output_dir or os.path.join(log_dir, "chatbox")
-
-    # Support both organized layout (trajectories/) and legacy flat layout
-    jsonl_files = sorted(
-        glob.glob(os.path.join(log_dir, "trajectories", "run_*_messages.jsonl"))
-    )
-    if not jsonl_files:
-        jsonl_files = sorted(glob.glob(os.path.join(log_dir, "run_*_messages.jsonl")))
-    if not jsonl_files:
-        print(f"No run_*_messages.jsonl files found in {log_dir}")
-        return
-
-    print(f"Found {len(jsonl_files)} run(s) in {log_dir}")
-    for jsonl_path in jsonl_files:
-        basename = os.path.basename(jsonl_path)
-        run_name = basename.replace("_messages.jsonl", "")
-        print(f"\n[{run_name}] {basename}")
-        run_output = os.path.join(output_base, run_name)
-        process_run(jsonl_path, run_output)
-
-    print(f"\nDone. Output written to {output_base}/")
+        print(f"[{run_name}] {len(found)} suppliers")
+        for supplier, raw in sorted(found.items()):
+            name = re.sub(r"[/\\]", "_", supplier) + ".jsonl"
+            (output / run_name).mkdir(parents=True, exist_ok=True)
+            (output / run_name / name).write_text("".join(raw), encoding="utf-8")
+            print(f"  {name}  ({len(raw)} messages)")
+    print(f"Output written to {output}/")
+    return int(failed and not args.allow_partial)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

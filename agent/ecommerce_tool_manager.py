@@ -13,13 +13,14 @@ from board import (
     BOARD_READ_ENVELOPE_CHARS,
     BoardStore,
 )
-from tools import BOARD_TOOLS, TOOL_REGISTRY, ecommerce_tool_map, tool_schema
+from tools import BOARD_TOOLS, TOOL_REGISTRY, chatbox, ecommerce_tool_map, tool_schema
 from tools.ecommerce_env import U_FORM_ROLE_TOOLS, U_FORM_ROSTER, EcommerceEnv
 from tools.opponent.supplier_llm import SupplierLLM
 from tools.validation import ToolInputError, validate_call
 
 from .llm_client import cost_usd, normalise_usage
 from .observations import ObservationRegistry, dumps
+from .prompts import M_FORM_BOARD, U_FORM_BOARD
 
 logger = logging.getLogger(__name__)
 BRIEFING_FIELDS = (
@@ -33,6 +34,7 @@ BRIEFING_FIELDS = (
 )
 # Scheduler and permission refusals. They stay in the message log, not the board ledger.
 CONTROL_CODES = ("episode_ended", "quota_exceeded", "sibling_denied", "tool_not_allowed")
+SCORED_REASONS = ("max_days_reached", "bankruptcy")
 _SUMMARY_LOCK = Lock()
 
 
@@ -176,6 +178,7 @@ class EcommerceToolManager:
             slots_per_agent=action_cap // len(agents),
             model=next(iter(models)) if len(models) == 1 else None,
             currency="CNY",
+            npc={k: self.npc_cfg.get(k) for k in ("provider", "model_name")},
             daily_action_cap=action_cap,
             max_token_capacity=token_cap,
             agents=[],
@@ -230,6 +233,29 @@ class EcommerceToolManager:
         self._write_usage(
             record, reply.get("usage") or normalise_usage("chat", None), agent.model_cfg
         )
+
+    def board_tokens(self, agent, used) -> int:
+        """How many of a request's `used` tokens are there only because of the board.
+
+        Counts the request again without the board norms, the board tools and the turns that
+        called them. Compaction has already run, so dropped turns are not in it.
+        """
+        board = self.env.board
+        if not board:
+            return 0
+        text = {"m-form": M_FORM_BOARD, "u-form": U_FORM_BOARD}[self.env.org_form][board.mode]
+        system, *turns = agent.context.messages
+        norms = text[text.index("Board norms") :]
+        kept, skip = [dict(system, content=system["content"].replace(norms, ""))], False
+        for m in turns:
+            if m["role"] == "assistant":
+                calls = m.get("tool_calls")
+                skip = bool(calls) and calls[0]["function"]["name"] in BOARD_TOOLS
+            if m["role"] == "user" or not skip:
+                kept.append(m)
+        schemas = [t for t in agent.tool_schemas if t["name"] not in BOARD_TOOLS]
+        body = agent.client.build_request(kept, schemas).body
+        return used - agent.context.request_tokens(body)
 
     def log_npc_usage(self, model_version, raw_usage, finish_reason):
         record = {
@@ -446,7 +472,8 @@ class EcommerceToolManager:
             f"[Termination] reason={rw.get('termination_reason')} "
             f"detail={term_detail_str} score={rw.get('final_score')}",
             f"[Profit] final=¥{p.get('final_balance')} bankrupt={p.get('bankrupt')} "
-            f"day={p.get('final_day')} drawdown=¥{p.get('peak_drawdown')} "
+            f"day={p.get('final_day')} drawdown={p.get('peak_drawdown_ratio')} "
+            f"(¥{p.get('peak_drawdown_abs')}) "
             f"stores={p.get('stores_opened')} reopens={p.get('store_reopens')}",
             f"[Negotiation] SE+={nq.get('SE+')} CSE+={nq.get('CSE+')} "
             f"%Oracle={nq.get('%Oracle')} AGR+={nq.get('AGR+')} "
@@ -466,7 +493,7 @@ class EcommerceToolManager:
             f"[Return-Mgmt] realized={rm.get('realized_return_rate')} exp={rm.get('exp_return_rate')} "
             f"(natural={rm.get('exp_return_rate_natural')} pricing={rm.get('exp_return_rate_from_pricing')} "
             f"ship_speed={rm.get('exp_return_rate_from_ship_speed')} defective_fraud={rm.get('exp_return_rate_from_defective_fraud')}) "
-            f"controllable={rm.get('controllable_return_rate')} refund_loss=¥{rm.get('refund_loss_total')}",
+            f"controllable={rm.get('controllable_return_rate_pp')}pp refund_loss=¥{rm.get('refund_loss_total')}",
             f"[Fulfilment] on_time={fu.get('on_time_ship_rate')} cancelled={fu.get('orders_cancelled')} "
             f"return_rate={fu.get('realized_return_rate')} speeds={fu.get('ship_speed_counts')}",
             "========================",
@@ -489,7 +516,7 @@ class EcommerceToolManager:
         snapshot = self.snapshot_final_state(job)
         final = job["final_state"]
         day = job["final_day"]
-        completed = job["termination_reason"] in ("max_days_reached", "bankruptcy")
+        completed = job["termination_reason"] in SCORED_REASONS
         score = final / env.initial_balance if completed else None
         flags = dict(
             horizon_completed=env.horizon_completed,
@@ -552,6 +579,8 @@ class EcommerceToolManager:
         with _SUMMARY_LOCK:
             print(dumps(report), file=self._analysis_fp)
             self._save_session_summary()
+            if job["agent_info"].get("plot_negotiations"):  # last, so a failure loses no results
+                chatbox._plot_negotiation_charts(env)
 
     def _save_session_summary(self) -> None:
         """Aggregate mean ± std of key metrics across all runs into summary.json."""

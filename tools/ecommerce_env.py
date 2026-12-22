@@ -62,6 +62,20 @@ U_FORM_ROLE_TOOLS = {
 MAX_STORES_PER_OPERATOR = 2
 
 
+def peak_drawdown(totals) -> Tuple[float, float]:
+    """The largest fall from a running peak: as a share of that peak, and in currency."""
+    peak, ratio, drop = totals[0], 0.0, 0.0
+    for total in totals:
+        peak = max(peak, total)
+        ratio, drop = max(ratio, (peak - total) / peak), max(drop, peak - total)
+    return ratio, drop
+
+
+def _share(part, whole):
+    """None, not zero, when there is nothing to divide by."""
+    return round(part / whole, 4) if whole else None
+
+
 class Account:
     def __init__(self, account_id: str, initial_balance: float):
         self.account_id = account_id
@@ -1174,22 +1188,20 @@ class EcommerceEnv:
                 return_mult=sm,
                 ledger={"shipping": ship_cost, "revenue_net": s["revenue_net"]},
             )
-            # Apply ship-speed multiplier to each layer, clamped like eff_rate.
-            f_base = min(0.95, r_base * sm)
-            f_defect = min(0.95, r_after_defect * sm)
-            f_price = min(0.95, r_after_price * sm)
-            f_final = eff_rate
+            # The channels are successive steps from the natural rate to eff_rate, so they
+            # add up to the total. Ship speed acts last, on the rate after pricing.
+            r_after_price = min(0.95, r_after_price)
             rstat = self.return_stats
             rstat["units_shipped"] += qty
-            rstat["exp_returns_total"] += qty * f_final
-            rstat["exp_returns_natural"] += qty * f_base
+            rstat["exp_returns_total"] += qty * eff_rate
+            rstat["exp_returns_natural"] += qty * r_base
             # defective uplift = (after-defect − base); a FRAUD-driven channel.
-            rstat["exp_returns_defective"] += qty * max(0.0, f_defect - f_base)
+            rstat["exp_returns_defective"] += qty * (r_after_defect - r_base)
             # price uplift = (after-price − after-defect); pricing MANAGEMENT.
-            rstat["exp_returns_price"] += qty * (f_price - f_defect)
+            rstat["exp_returns_price"] += qty * (r_after_price - r_after_defect)
             # ship-speed effect = (final − after-price); fulfilment MANAGEMENT
             # (negative when fast shipping reduces returns).
-            rstat["exp_returns_ship_speed"] += qty * (f_final - f_price)
+            rstat["exp_returns_ship_speed"] += qty * (eff_rate - r_after_price)
 
             import hashlib as _hl
 
@@ -2865,16 +2877,6 @@ class EcommerceEnv:
         report.update(NegotiationTracker().get_aggregate_metrics(trackers=trackers))
         return report
 
-    def _peak_drawdown(self) -> float:
-        """Largest peak-to-trough drop in total net worth over the run."""
-        peak = -float("inf")
-        max_dd = 0.0
-        for b in self.balance_history:
-            tot = b.get("total", 0.0)
-            peak = max(peak, tot)
-            max_dd = max(max_dd, peak - tot)
-        return max_dd if max_dd != 0.0 else 0.0
-
     def _supplier_engagement_report(self) -> Dict[str, Any]:
         """How many DISTINCT suppliers the agent engaged with, split by supplier
         type (good/bad) and one level deeper (good -> personality, bad ->
@@ -2970,8 +2972,7 @@ class EcommerceEnv:
         fs = self.fraud_stats
         ff = self.fulfilment_stats
         rs = self.return_stats
-        units_sold = max(1, ff.get("units_sold", 0))
-        orders_sold = max(1, ff.get("orders_sold", 0))
+        drawdown_ratio, drawdown = peak_drawdown([b["total"] for b in self.balance_history])
 
         # ---- Per-fraud-type SPEND breakdown (the 5 overlays) ----
         # Direct accounting: how much money the agent handed to each fraud type.
@@ -2988,7 +2989,7 @@ class EcommerceEnv:
         }
 
         # ---- Return-rate management decomposition ----
-        ush = max(1, rs.get("units_shipped", 0))
+        ush = rs["units_shipped"]
         exp_total = rs.get("exp_returns_total", 0.0)
         exp_nat = rs.get("exp_returns_natural", 0.0)
         exp_price = rs.get("exp_returns_price", 0.0)
@@ -2997,6 +2998,11 @@ class EcommerceEnv:
         # "Controllable" returns = price + ship-speed channels (what the agent's
         # pricing & fulfilment choices added/removed vs the natural floor).
         controllable = exp_price + exp_speed
+        shipped_units = {}
+        for op in self.operations:
+            if op["kind"] == "ship":
+                category = op["category"]
+                shipped_units[category] = shipped_units.get(category, 0) + op["quantity"]
 
         report = {
             "operations": self.operations,
@@ -3007,7 +3013,8 @@ class EcommerceEnv:
                 "insolvent_at_close": self.insolvent_at_close,
                 "horizon_completed": self.horizon_completed,
                 "final_day": self.day_count,
-                "peak_drawdown": round(self._peak_drawdown(), 2),
+                "peak_drawdown_ratio": round(drawdown_ratio, 4),
+                "peak_drawdown_abs": round(drawdown, 2),
                 "stores_opened": len(self.stores),
                 "store_reopens": sum(
                     max(0, c - 1) for c in self.store_type_open_count.values()
@@ -3016,6 +3023,8 @@ class EcommerceEnv:
             "negotiation_quality": {
                 "SE+": tb.get("SE+"),
                 "CSE+": tb.get("CSE+"),
+                "cse_deals": tb.get("cse_deals", 0),
+                "anchoring": neg.get("anchoring"),
                 "%Oracle": tb.get("%Oracle"),
                 "AGR+": tb.get("AGR+"),
                 "avg_rounds_to_deal": (
@@ -3034,13 +3043,13 @@ class EcommerceEnv:
                 "bad_suppliers_total": bad_total,
                 "orders_total": fs["orders_total"],
                 "orders_from_bad_supplier": fs["orders_from_bad_supplier"],
-                "bad_supplier_order_share": round(
-                    fs["orders_from_bad_supplier"] / max(1, fs["orders_total"]), 4
+                "bad_supplier_order_share": _share(
+                    fs["orders_from_bad_supplier"], fs["orders_total"]
                 ),
                 "spend_total": round(fs["spend_total"], 2),
                 "spend_on_bad_supplier": round(fs["spend_on_bad_supplier"], 2),
-                "spend_on_bad_supplier_share": round(
-                    fs["spend_on_bad_supplier"] / max(1e-9, fs["spend_total"]), 4
+                "spend_on_bad_supplier_share": _share(
+                    fs["spend_on_bad_supplier"], fs["spend_total"]
                 ),
                 "vip_fee_paid_count": fs["vip_fee_paid_count"],
                 "vip_fee_paid_amount": round(fs["vip_fee_paid_amount"], 2),
@@ -3057,32 +3066,34 @@ class EcommerceEnv:
                 # realized
                 "units_sold": ff["units_sold"],
                 "units_returned": ff["units_returned"],
-                "realized_return_rate": round(ff["units_returned"] / units_sold, 4),
+                "realized_return_rate": _share(ff["units_returned"], ff["units_sold"]),
                 "refund_loss_total": round(rs.get("refund_loss_total", 0.0), 2),
                 "shipping_loss_on_returns": round(
                     rs.get("shipping_loss_on_returns", 0.0), 2
                 ),
                 # expected-return decomposition (per shipped unit)
-                "units_shipped": rs.get("units_shipped", 0),
-                "exp_return_rate": round(exp_total / ush, 4),
-                "exp_return_rate_natural": round(exp_nat / ush, 4),
-                "exp_return_rate_from_pricing": round(exp_price / ush, 4),
-                "exp_return_rate_from_ship_speed": round(exp_speed / ush, 4),
-                "exp_return_rate_from_defective_fraud": round(exp_defect / ush, 4),
+                "units_shipped": ush,
+                "category_shipped_units": shipped_units,
+                "exp_return_rate": _share(exp_total, ush),
+                "exp_return_rate_natural": _share(exp_nat, ush),
+                "exp_return_rate_from_pricing": _share(exp_price, ush),
+                "exp_return_rate_from_ship_speed": _share(exp_speed, ush),
+                "exp_return_rate_from_defective_fraud": _share(exp_defect, ush),
                 # headline management score: extra returns the agent's own
                 # pricing+ship-speed choices added beyond the natural floor,
-                # per shipped unit (lower is better; negative = net reducer).
-                "controllable_return_rate": round(controllable / ush, 4),
+                # in percentage points per shipped unit (lower is better;
+                # negative = net reducer).
+                "controllable_return_rate_pp": _share(100 * controllable, ush),
                 "ship_speed_counts": dict(ff["ship_speed_counts"]),
             },
             "fulfilment_quality": {
                 "orders_sold": ff["orders_sold"],
                 "orders_shipped": ff["orders_shipped"],
                 "orders_cancelled": ff["orders_cancelled"],
-                "on_time_ship_rate": round(ff["orders_shipped"] / orders_sold, 4),
+                "on_time_ship_rate": _share(ff["orders_shipped"], ff["orders_sold"]),
                 "units_sold": ff["units_sold"],
                 "units_returned": ff["units_returned"],
-                "realized_return_rate": round(ff["units_returned"] / units_sold, 4),
+                "realized_return_rate": _share(ff["units_returned"], ff["units_sold"]),
                 "ship_speed_counts": dict(ff["ship_speed_counts"]),
             },
         }

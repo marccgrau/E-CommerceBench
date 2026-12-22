@@ -28,22 +28,15 @@ from .opponent.kernel_manager import KernelManager
 
 
 def _plot_negotiation_charts(env) -> None:
-    if not getattr(env, "kernel_manager", None) or not getattr(
-        env, "chatbox_log_dir", None
-    ):
-        return
-    try:
-        import matplotlib
-
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-    except ImportError:
-        return
-
-    tracker = env.kernel_manager.tracker
-    all_records = list(tracker._completed) + list(tracker._records.values())
+    """Draw one chart per supplier from the negotiations every agent has concluded."""
+    trackers = [km.tracker for km in env.kernel_managers.values()]
+    all_records = sorted((r for t in trackers for r in t._completed), key=lambda r: r.commit_seq)
     if not all_records:
         return
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
 
     by_supplier = {}
     for rec in all_records:
@@ -172,7 +165,7 @@ def _plot_negotiation_charts(env) -> None:
             ax.axhline(ref_price, color="green", ls="--", lw=1, label="Ref Price")
             ax.axhline(cost_floor, color="orange", ls="--", lw=1, label="Cost Floor")
             n_rounds = len(sku_records)
-            outcome = sku_records[-1].outcome or "In Progress"
+            outcome = sku_records[-1].outcome
             price_str = (
                 f" @ ¥{sku_records[-1].final_price:.2f}"
                 if sku_records[-1].final_price
@@ -415,9 +408,6 @@ class Chatbox(EcommerceBaseTool):
             negotiation_actions=[action] if action else None,
             kernel_responses=kernel_responses if kernel_responses else None,
         )
-
-        if kernel_responses and env.org_form == "solo":
-            _plot_negotiation_charts(env)
 
         # --- Build response ---
         response: Dict[str, Any] = {

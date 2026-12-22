@@ -380,8 +380,9 @@ class MultiProviderClient:
         calls = []
         answer = reasoning = ""
         replay = []
+        fell_back = False
         if self.api_style == "responses":
-            data = self._post_responses(body)
+            data, fell_back = self._post_responses(body)
             usage, version = data.get("usage"), data.get("model")
             finish = (data.get("incomplete_details") or {}).get("reason") or data.get("status")
             malformed = False
@@ -470,9 +471,11 @@ class MultiProviderClient:
             "model_version": version,
             "finish_reason": finish,
             "cut_off": finish in ("length", "max_tokens", "max_output_tokens"),
+            "reasoning_fallback": fell_back,
         }
 
     def _post_responses(self, payload):
+        """Return the reply and whether it took a resend without the reasoning items."""
         input_items = payload["input"]
         api_key = self.client.api_key
         base_url = str(self.client.base_url).rstrip("/")
@@ -489,6 +492,7 @@ class MultiProviderClient:
                 timeout=120,
             )
 
+        fell_back = False
         resp = _post(payload)
         if resp.status_code != 200:
             txt = resp.text or ""
@@ -511,7 +515,8 @@ class MultiProviderClient:
                     "resending without reasoning items."
                 )
                 resp = _post(payload_fb)
+                fell_back = True
             if resp.status_code != 200:
                 raise Exception(f"Responses API error {resp.status_code}: {resp.text[:4000]}")
 
-        return resp.json()
+        return resp.json(), fell_back

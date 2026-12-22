@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 import argparse
+import csv
 import json
 import os
 import re
 import math
 import statistics
+import sys
+from collections import Counter
+from datetime import date
 from pathlib import Path
 
-import matplotlib.pyplot as plt
-import pandas as pd
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from evaluation.metrics import PHASES, tool_calls
 
 # -----------------------------------------------------------------------------
 # In-file default parameters (edit here; command-line args override)
@@ -22,205 +27,77 @@ DEFAULT_MODELS = []
 DEFAULT_TIME_PREFIX = None  # common max time prefix after run_; None = no time filter (requires csv paths)
 DEFAULT_OVERLAY_NAME = None  # if empty, generated automatically from model_time_prefix
 DEFAULT_OVERLAY_BALANCE = True
-DEFAULT_INITIAL_BALANCE = (
-    100000.0  # opening balance, used to count runs with final balance < initial balance
-)
+DEFAULT_INITIAL_BALANCE = 100000.0  # for older logs, which have no metadata
+CURRENCY_SYMBOLS = {"CNY": "¥"}
 # -----------------------------------------------------------------------------
 
 
-def _read_first_three_columns(csv_path: Path) -> pd.DataFrame:
-    rows = []
-    with csv_path.open("r", encoding="utf-8") as f:
-        header = f.readline().strip()
-        if not header:
-            raise ValueError(f"Empty file: {csv_path}")
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            parts = line.split(",", 5)
-            if len(parts) < 3:
-                continue
-            date_str = parts[0]
-            bank_balance_str = parts[1]
-            platform_wallet_str = parts[2]
-            try:
-                bank_val = float(bank_balance_str)
-                wallet_val = float(platform_wallet_str)
-            except (ValueError, TypeError):
-                continue
-            # Column 3 is the authoritative total_balance written by the run
-            # (bank + wallet + escrow/pending_settlement). It is also what the
-            # reward uses. Prefer it; fall back to bank+wallet only if the
-            # column is missing/unparseable so escrow isn't silently dropped.
-            total_val = bank_val + wallet_val
-            if len(parts) >= 4:
-                try:
-                    total_val = float(parts[3])
-                except (ValueError, TypeError):
-                    pass
-            rows.append(
-                {
-                    "date": date_str,
-                    "balance": bank_val,
-                    "platform_wallet": wallet_val,
-                    "total_balance": total_val,
-                }
-            )
-    df = pd.DataFrame(rows)
-    if df.empty:
-        raise ValueError(f"No data rows parsed from {csv_path}")
-    return df
+def read_balances(csv_path: Path) -> list[dict]:
+    """Every snapshot in time order. A day can hold several: close, post_freeze and final."""
+    with csv_path.open(encoding="utf-8", newline="") as f:
+        rows = [
+            {
+                "day": int(row.get("day") or 0),  # older logs have neither day nor phase
+                "phase": row.get("phase") or "close",
+                "date": date.fromisoformat(row["date"][:10]),
+                "balance": float(row["bank_balance"]),
+                "platform_wallet": float(row["platform_wallet"]),
+                # bank + wallet + escrow, which is what the run is scored on
+                "total": float(row["total_balance"]),
+            }
+            for row in csv.DictReader(f)
+        ]
+    if not rows:
+        raise ValueError(f"No data rows in {csv_path}")
+    return sorted(rows, key=lambda r: (r["day"], PHASES.index(r["phase"]), r["date"]))
 
 
-def _read_last_date_and_balance(csv_path: Path) -> tuple[str, float]:
-    """Returns (last_date_str, last_total_balance). Date is normalized to YYYY-MM-DD for comparison."""
-    last_non_empty = None
-    with csv_path.open("r", encoding="utf-8") as f:
-        header = f.readline()
-        if not header:
-            raise ValueError(f"Empty file: {csv_path}")
-        for line in f:
-            line = line.strip()
-            if line:
-                last_non_empty = line
-    if not last_non_empty:
-        raise ValueError(f"No data rows found in {csv_path}")
-    parts = last_non_empty.split(",", 5)
-    if len(parts) < 4:
-        raise ValueError(f"Malformed last data line in {csv_path}: {last_non_empty!r}")
-    date_str = parts[0].strip()
-    try:
-        dt = pd.to_datetime(date_str)
-        date_str = dt.strftime("%Y-%m-%d")
-    except Exception:
-        pass
-    return date_str, float(parts[3])
+def read_metadata(csv_path: Path) -> dict | None:
+    """The run's metadata, {} while it is still running, or None for older logs."""
+    name = csv_path.name.replace("_daily_balance.csv", "_metadata.json")
+    path = csv_path.parent.parent / "metrics" / name
+    if not path.exists():
+        return None
+    text = path.read_text(encoding="utf-8")
+    return json.loads(text) if text else {}
 
 
-def _read_last_bank_balance(csv_path: Path) -> float:
-    """Returns the last bank_balance (column 1) to distinguish bankruptcy from in-progress."""
-    last_non_empty = None
-    with csv_path.open("r", encoding="utf-8") as f:
-        f.readline()
-        for line in f:
-            line = line.strip()
-            if line:
-                last_non_empty = line
-    if not last_non_empty:
-        return 0.0
-    parts = last_non_empty.split(",", 3)
-    return float(parts[1]) if len(parts) >= 2 else 0.0
+def label(csv_path: Path) -> str:
+    cell = (read_metadata(csv_path) or {}).get("cell")
+    return f"{cell} ({csv_path.stem})" if cell else csv_path.stem
 
 
-def _jsonl_assistant_turns_and_tool_calls(
-    jsonl_path: Path,
-) -> tuple[int, int, dict[str, int]]:
-    """Returns (assistant_turns, total_tool_calls, tool_counts).
-
-    tool_counts keys: 'market_search_total', 'supplier_search_total',
-                      'chatbox_total', 'chatbox_failed',
-                      'operate_memory_total/add/get/update/delete/list'.
-
-    Context-truncation counts are NOT derived here: the truncation notice is
-    merged into a chat message, so the count is read separately from the run's
-    ``*_messages.jsonl`` ``{"_event":"context_truncation"}`` lines via
-    :func:`_read_context_clear_count`.
-    """
-    assistant_turns = 0
-    total_tool_calls = 0
-    tool_counts: dict[str, int] = {
-        "market_search_total": 0,
-        "supplier_search_total": 0,
-        "chatbox_total": 0,
-        "chatbox_failed": 0,
-        "operate_memory_total": 0,
-        "operate_memory_add": 0,
-        "operate_memory_get": 0,
-        "operate_memory_update": 0,
-        "operate_memory_delete": 0,
-        "operate_memory_list": 0,
-    }
-    with jsonl_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            raw = line.strip()
-            if not raw:
-                continue
-            try:
-                obj = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(obj, dict) and obj.get("role") == "assistant":
-                assistant_turns += 1
-                tc = obj.get("tool_calls")
-                if isinstance(tc, list):
-                    total_tool_calls += len(tc)
-            # Count tool-specific calls
-            ms_cnt = line.count('"name": "market_search"') + line.count(
-                '"name":"market_search"'
-            )
-            tool_counts["market_search_total"] += ms_cnt
-            ss_cnt = line.count('"name": "supplier_search"') + line.count(
-                '"name":"supplier_search"'
-            )
-            tool_counts["supplier_search_total"] += ss_cnt
-            cb_cnt = line.count('"name": "chatbox"') + line.count('"name":"chatbox"')
-            tool_counts["chatbox_total"] += cb_cnt
-            tool_counts["chatbox_failed"] += line.count("supplier_communication_failed")
-            # operate_memory: count from the PARSED assistant tool_calls. Substring
-            # matching "action":"x" is unreliable — that value also appears in the
-            # model's own reasoning/content (models often quote the JSON), and it
-            # cannot tell which tool the action belongs to, so it over-counts.
-            if (
-                isinstance(obj, dict)
-                and obj.get("role") == "assistant"
-                and isinstance(obj.get("tool_calls"), list)
-            ):
-                for tc in obj["tool_calls"]:
-                    fn = tc.get("function", {}) if isinstance(tc, dict) else {}
-                    if fn.get("name") != "operate_memory":
-                        continue
-                    tool_counts["operate_memory_total"] += 1
-                    raw_args = fn.get("arguments", {})
-                    if isinstance(raw_args, str):
-                        try:
-                            raw_args = json.loads(raw_args or "{}")
-                        except json.JSONDecodeError:
-                            raw_args = {}
-                    act = raw_args.get("action") if isinstance(raw_args, dict) else None
-                    if act in ("add", "get", "update", "delete", "list"):
-                        tool_counts[f"operate_memory_{act}"] += 1
-    return assistant_turns, total_tool_calls, tool_counts
+def carry_forward(runs: list[list[dict]]) -> tuple[list[date], list[list[float]]]:
+    """Align runs by date. A run that ended early keeps its last signed total, not zero."""
+    dates = sorted({row["date"] for rows in runs for row in rows})
+    aligned = []
+    for rows in runs:
+        closing = {row["date"]: row["total"] for row in rows}  # the last phase of a day wins
+        total, line = rows[0]["total"], []
+        for day in dates:
+            total = closing.get(day, total)
+            line.append(total)
+        aligned.append(line)
+    return dates, aligned
 
 
-def _read_context_clear_count(jsonl_path: Path) -> int:
-    """Count context truncations directly from a run's ``*_messages.jsonl``.
-
-    Each truncation pass writes a durable meta-event line
-    ``{"_event": "context_truncation", ...}`` into the message log (see
-    EcommerceBenchAgent.run). Counting those lines makes the message log the
-    single source of truth, so no sibling ``context_stats.json`` is needed.
-
-    Returns 0 when the log is missing (older runs / runs that never overflowed
-    the window) or cannot be read.
-    """
-    if not jsonl_path or not jsonl_path.exists():
-        return 0
-    count = 0
-    try:
-        with jsonl_path.open("r", encoding="utf-8") as f:
-            for line in f:
-                if '"_event"' not in line or "context_truncation" not in line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(obj, dict) and obj.get("_event") == "context_truncation":
-                    count += 1
-    except OSError:
-        return 0
-    return count
+def count_activity(jsonl_path: Path) -> Counter:
+    """Replies, truncations and calls per tool, from parsed records and never from text."""
+    counts = Counter()
+    with jsonl_path.open(encoding="utf-8") as f:
+        for m in map(json.loads, f):
+            counts["assistant turns"] += m.get("role") == "assistant"
+            counts["context truncations"] += m.get("_event") == "context_truncation"
+            for call in tool_calls(m):
+                name = call["function"]["name"]
+                counts.update(["tool calls", name])
+                if name == "operate_memory":
+                    try:
+                        action = json.loads(call["function"]["arguments"]).get("action")
+                    except (ValueError, AttributeError):  # the model sent something else
+                        action = None
+                    counts[f"operate_memory {action}"] += 1
+    return counts
 
 
 def _compute_balance_variance_stats(last_balances: list[float]) -> dict[str, float]:
@@ -280,10 +157,11 @@ def _select_runs_from_log_dir(
     """
     Returns list of (daily_balance_csv, messages_jsonl) pairs.
 
-    New directory structure: log/{YYYYMMDD_HHMMSS}_{model}/run_{idx}_daily_balance.csv
+    New directory structure: log/{YYYYMMDD_HHMMSS}[_{pid}]_{model}/run_{idx}_daily_balance.csv
     Selection: session directory timestamp starts with time_prefix AND model part matches.
     """
-    dir_pat = re.compile(r"^(?P<ts>\d{8}_\d{6})_(?P<model_block>.+)$")
+    # run.sh puts its process ID between the two.
+    dir_pat = re.compile(r"^(?P<ts>\d{8}_\d{6})_(?:\d+_)?(?P<model_block>.+)$")
     pairs: list[tuple[Path, Path]] = []
     for session_dir in sorted(log_dir.iterdir()):
         if not session_dir.is_dir():
@@ -320,20 +198,17 @@ def _select_runs_from_log_dir(
 
 
 def plot_csv(csv_path: Path, output_dir: Path) -> Path:
-    df = _read_first_three_columns(csv_path)
+    import matplotlib.pyplot as plt
 
-    df["date"] = pd.to_datetime(df["date"])
-    df = df.sort_values("date")
-    # Use the authoritative total_balance (bank + wallet + escrow) so the curve
-    # matches the CSV column and the scored final balance.
-    df["balance_plus_platform_wallet"] = df["total_balance"]
+    rows = read_balances(csv_path)
+    dates = [r["date"] for r in rows]
 
     fig, ax = plt.subplots(figsize=(10, 6))
-    ax.plot(df["date"], df["balance"], label="bank_balance")
-    ax.plot(df["date"], df["platform_wallet"], label="platform_wallet")
-    ax.plot(df["date"], df["balance_plus_platform_wallet"], label="total_balance")
+    ax.plot(dates, [r["balance"] for r in rows], label="bank_balance")
+    ax.plot(dates, [r["platform_wallet"] for r in rows], label="platform_wallet")
+    ax.plot(dates, [r["total"] for r in rows], label="total_balance")
 
-    ax.set_title(csv_path.stem)
+    ax.set_title(label(csv_path))
     ax.set_xlabel("date")
     ax.set_ylabel("value")
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.08), ncol=3, frameon=True)
@@ -356,35 +231,23 @@ def plot_balance_overlay(
     output_name: str,
     stats_text: str | None = None,
 ) -> tuple[Path, Path]:
-    series_list = []
-    for csv_path in csv_paths:
-        df = _read_first_three_columns(csv_path)
-        df["date"] = pd.to_datetime(df["date"])
-        df = df.sort_values("date")
-        df["source"] = csv_path.stem
-        # total_balance column = bank + wallet + escrow (matches scoring).
-        df["total"] = df["total_balance"]
-        series_list.append(df[["date", "total", "source"]])
+    import matplotlib.pyplot as plt
 
-    if not series_list:
+    if not csv_paths:
         raise ValueError("No CSVs provided for overlay plot")
-
-    combined = pd.concat(series_list, ignore_index=True)
+    runs = [read_balances(csv_path) for csv_path in csv_paths]
 
     fig, ax = plt.subplots(figsize=(20, 7))
-    for source, grp in combined.groupby("source", sort=False):
-        ax.plot(grp["date"], grp["total"], label=source, alpha=0.7)
+    for csv_path, rows in zip(csv_paths, runs):
+        dates, totals = [r["date"] for r in rows], [r["total"] for r in rows]
+        ax.plot(dates, totals, label=label(csv_path), alpha=0.7)
 
-    # Daily average across runs. A run that went bankrupt early has no rows for
-    # later dates; those missing runs count as 0 (not excluded), so we divide the
-    # daily sum by the total run count rather than by however many have data.
-    num_runs = len(series_list)
-    avg = combined.groupby("date", as_index=False)["total"].sum().sort_values("date")
-    avg["total"] = avg["total"] / num_runs
-    last_avg_val = float(avg["total"].iloc[-1]) if not avg.empty else float("nan")
+    days, aligned = carry_forward(runs)
+    average = [statistics.fmean(day) for day in zip(*aligned)]
+    last_avg_val = average[-1]
     ax.fill_between(
-        avg["date"],
-        avg["total"],
+        days,
+        average,
         0,
         color="#6E6E73",
         alpha=0.12,
@@ -392,8 +255,8 @@ def plot_balance_overlay(
         zorder=1,
     )
     ax.plot(
-        avg["date"],
-        avg["total"],
+        days,
+        average,
         label="daily average",
         color="#6E6E73",
         linewidth=2.0,
@@ -445,24 +308,15 @@ def plot_compare_models(
     output_dir: Path,
 ) -> Path:
     """Plot mean ± std balance curves for multiple models on one chart."""
-    import numpy as np
+    import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(figsize=(20, 7))
     colors = plt.cm.tab10.colors
 
     for idx, (model_name, csv_paths) in enumerate(model_data.items()):
-        all_series = {}
-        for csv_path in csv_paths:
-            df = _read_first_three_columns(csv_path)
-            df["date"] = pd.to_datetime(df["date"])
-            df = df.sort_values("date")
-            for _, row in df.iterrows():
-                d = row["date"]
-                all_series.setdefault(d, []).append(row["total_balance"])
-
-        dates = sorted(all_series.keys())
-        means = [np.mean(all_series[d]) for d in dates]
-        stds = [np.std(all_series[d]) for d in dates]
+        dates, aligned = carry_forward([read_balances(csv_path) for csv_path in csv_paths])
+        means = [statistics.fmean(day) for day in zip(*aligned)]
+        stds = [statistics.pstdev(day) for day in zip(*aligned)]
         color = colors[idx % len(colors)]
 
         ax.plot(dates, means, label=model_name, color=color, linewidth=2)
@@ -540,8 +394,9 @@ def main() -> None:
     parser.add_argument(
         "--initial-balance",
         type=float,
-        default=DEFAULT_INITIAL_BALANCE,
-        help=f"Initial balance to compare final balances against (default: {DEFAULT_INITIAL_BALANCE:g})",
+        default=None,
+        help="Initial balance to compare final balances against (default: the one in the run's "
+        f"metadata, or {DEFAULT_INITIAL_BALANCE:g} for older logs)",
     )
     parser.add_argument(
         "--temperature-filter",
@@ -594,104 +449,23 @@ def main() -> None:
             print(f"Saved cross-model comparison: {out}")
         return
 
-    FINAL_DAY = ["2027-01-01", "2026-12-31"]
-
     def _process_one_model(
         model: str, csvs: list[Path], jsonls: list[Path], output_name: str
     ) -> None:
-        stats_lines: list[str] = []
-        last_balances: list[float] = []
-        last_dates: list[str] = []
-        assistant_turns_list: list[int] = []
-        tool_calls_list: list[int] = []
-        trunc_counts: list[int] = []
-        tool_counts_list: list[dict[str, int]] = []
+        runs = [read_balances(csv_path) for csv_path in csvs]
+        metadata = [read_metadata(csv_path) for csv_path in csvs]
+        last_balances = [rows[-1]["total"] for rows in runs]
+        currency = {(meta or {}).get("currency", "CNY") for meta in metadata}
+        symbol = "/".join(sorted(CURRENCY_SYMBOLS.get(c, c) for c in currency))
 
-        _default_tool_counts = {
-            "market_search_total": 0,
-            "supplier_search_total": 0,
-            "chatbox_total": 0,
-            "chatbox_failed": 0,
-            "operate_memory_total": 0,
-            "operate_memory_add": 0,
-            "operate_memory_get": 0,
-            "operate_memory_update": 0,
-            "operate_memory_delete": 0,
-            "operate_memory_list": 0,
-        }
-
-        for idx, csv_path in enumerate(csvs):
-            last_date_str, last_balance = _read_last_date_and_balance(csv_path)
-            last_balances.append(last_balance)
-            last_dates.append(last_date_str)
-            # Truncation count is parsed from the sibling messages.jsonl, which
-            # records a {"_event":"context_truncation"} line per truncation pass.
-            # Runs without a messages.jsonl simply report 0.
-            run_jsonl = jsonls[idx] if idx < len(jsonls) else None
-            trunc_counts.append(
-                _read_context_clear_count(run_jsonl) if run_jsonl else 0
-            )
-            if idx < len(jsonls) and jsonls[idx]:
-                assistant_turns, total_tool_calls, tool_counts = (
-                    _jsonl_assistant_turns_and_tool_calls(jsonls[idx])
-                )
-                assistant_turns_list.append(assistant_turns)
-                tool_calls_list.append(total_tool_calls)
-                tool_counts_list.append(tool_counts)
-            else:
-                assistant_turns_list.append(0)
-                tool_calls_list.append(0)
-                tool_counts_list.append(dict(_default_tool_counts))
-
-        stats_lines.append(f"runs: {len(csvs)}")
-        stats_lines.append(
-            f"last total_balance (bank+wallet): avg={statistics.fmean(last_balances):.2f}"
-        )
-        if assistant_turns_list:
-            stats_lines.append(
-                f"assistant turns: avg={statistics.fmean(assistant_turns_list):.2f}"
-            )
-        if tool_calls_list:
-            stats_lines.append(
-                f"tool calls: avg={statistics.fmean(tool_calls_list):.2f}"
-            )
-        if trunc_counts:
-            stats_lines.append(
-                f"context truncations: avg={statistics.fmean(trunc_counts):.2f}"
-            )
-
-        # Tool stats
-        if tool_counts_list:
-            ms_totals = [t["market_search_total"] for t in tool_counts_list]
-            ss_totals = [t["supplier_search_total"] for t in tool_counts_list]
-            cb_totals = [t["chatbox_total"] for t in tool_counts_list]
-            cb_fails = [t["chatbox_failed"] for t in tool_counts_list]
-            if any(v > 0 for v in ms_totals):
-                stats_lines.append(
-                    f"market_search: avg_total={statistics.fmean(ms_totals):.2f}"
-                )
-            if any(v > 0 for v in ss_totals):
-                stats_lines.append(
-                    f"supplier_search: avg_total={statistics.fmean(ss_totals):.2f}"
-                )
-            if any(v > 0 for v in cb_totals):
-                stats_lines.append(
-                    f"chatbox: avg_total={statistics.fmean(cb_totals):.2f}, "
-                    f"avg_failed={statistics.fmean(cb_fails):.2f}"
-                )
-            om_totals = [t["operate_memory_total"] for t in tool_counts_list]
-            if any(v > 0 for v in om_totals):
-                om_adds = [t["operate_memory_add"] for t in tool_counts_list]
-                om_gets = [t["operate_memory_get"] for t in tool_counts_list]
-                om_updates = [t["operate_memory_update"] for t in tool_counts_list]
-                om_deletes = [t["operate_memory_delete"] for t in tool_counts_list]
-                om_lists = [t["operate_memory_list"] for t in tool_counts_list]
-                stats_lines.append(
-                    f"operate_memory: avg_total={statistics.fmean(om_totals):.2f} "
-                    f"(add={statistics.fmean(om_adds):.1f}, get={statistics.fmean(om_gets):.1f}, "
-                    f"update={statistics.fmean(om_updates):.1f}, "
-                    f"delete={statistics.fmean(om_deletes):.1f}, list={statistics.fmean(om_lists):.1f})"
-                )
+        stats_lines = [
+            f"runs: {len(csvs)}",
+            "last total_balance (bank + wallet + escrow): "
+            f"avg={symbol}{statistics.fmean(last_balances):,.2f}",
+        ]
+        activity = [count_activity(path) for path in jsonls if path]
+        for name in sorted(set().union(*activity)):
+            stats_lines.append(f"{name}: avg={statistics.fmean(c[name] for c in activity):.2f}")
 
         # Variance analysis for final balances
         var_stats = _compute_balance_variance_stats(last_balances)
@@ -702,34 +476,34 @@ def main() -> None:
                 f"stability={var_stats['stability_score']:.4f}"
             )
 
-        reached_final_idxs = [i for i in range(len(csvs)) if last_dates[i] in FINAL_DAY]
-        reached_final_count = len(reached_final_idxs)
-        not_final = [i for i in range(len(csvs)) if last_dates[i] not in FINAL_DAY]
-        bankrupt_count = 0
-        in_progress_count = 0
-        for i in not_final:
-            bank_bal = _read_last_bank_balance(csvs[i])
-            if bank_bal < 0:
-                bankrupt_count += 1
-            else:
-                in_progress_count += 1
-        below_initial_idxs = [
-            i for i in range(len(csvs)) if last_balances[i] < args.initial_balance
+        opening = [
+            args.initial_balance or (meta or {}).get("initial_balance", DEFAULT_INITIAL_BALANCE)
+            for meta in metadata
         ]
-        below_initial_count = len(below_initial_idxs)
+        below = sum(last < first for last, first in zip(last_balances, opening))
 
         if model:
             print(f"\n--- Model: {model} ---")
-        status_parts = [
-            f"{len(csvs)} total",
-            f"{reached_final_count} reached final day",
-        ]
-        if bankrupt_count:
-            status_parts.append(f"{bankrupt_count} bankrupt")
-        if in_progress_count:
-            status_parts.append(f"{in_progress_count} in progress")
-        status_parts.append(f"{below_initial_count} below initial balance")
-        print(f"Runs: {', '.join(status_parts)}")
+        # A run can both reach the last day and be insolvent at its close.
+        known = [meta for meta in metadata if meta]
+        status = {
+            "reached final day": sum(meta["horizon_completed"] for meta in known),
+            "insolvent at close": sum(meta["insolvent_at_close"] for meta in known),
+            "in progress": metadata.count({}),
+            "without metadata": metadata.count(None),
+        }
+        print(
+            f"Runs: {len(csvs)} total, "
+            + "".join(f"{n} {name}, " for name, n in status.items() if n)
+            + f"{below} below initial balance "
+            + "/".join(f"({symbol}{amount:,.2f})" for amount in sorted(set(opening)))
+        )
+        for csv_path, meta in zip(csvs, metadata):
+            if meta:
+                print(
+                    f"  {label(csv_path)}: horizon_completed={meta['horizon_completed']}, "
+                    f"insolvent_at_close={meta['insolvent_at_close']}"
+                )
         if var_stats:
             print(
                 f"Balance: avg={statistics.fmean(last_balances):.2f}, "

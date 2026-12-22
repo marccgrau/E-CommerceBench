@@ -12,6 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agent.ecommerce_agent import ORG_FORMS, EcommerceBenchAgent, session_dir
 from board import BOARD_MODES
+from evaluation.metrics import load_and_validate_run
+
+LONGEST_YEAR = 7300  # generations in 365 days if each of the 20 daily calls takes one reply
 
 
 def fmt_metric(value, spec: str = ".4f", default: str = "N/A") -> str:
@@ -46,6 +49,7 @@ def run_single(args, run_index: int = 0) -> dict:
         log_dir=args.log_dir,
         run_index=run_index,
         seed=args.seed,
+        plot_negotiations=args.plot_negotiations,
     )
 
     if args.job_file:
@@ -94,8 +98,7 @@ def run_single(args, run_index: int = 0) -> dict:
             print(
                 f'  %Oracle                    ↑ : {fmt_metric(tb.get("%Oracle"), ".2f")}%'
             )
-    if result.get("termination_reason") == "max_turns_reached":
-        raise RuntimeError("Generation cap reached before episode completion")
+    load_and_validate_run(args.log_dir, run_index)  # a capped or fallback run is a failure
     return result
 
 
@@ -111,7 +114,9 @@ def main():
         "--max-tokens", type=int, default=16384, help="Max tokens per LLM call"
     )
     parser.add_argument(
-        "--max-turns", type=int, help="Max replies across all agents (default unlimited)"
+        "--max-turns",
+        type=int,
+        help=f"Max replies across all agents (default unlimited, over {LONGEST_YEAR} for a year)",
     )
     parser.add_argument("--org-form", choices=ORG_FORMS, default="solo")
     parser.add_argument(
@@ -146,11 +151,20 @@ def main():
         "--job-file", type=str, default=None, help="Job JSON file"
     )
     parser.add_argument("--runs", type=int, default=1, help="Number of parallel runs")
+    parser.add_argument(
+        "--plot-negotiations",
+        action="store_true",
+        help="Draw one negotiation chart per supplier when the run ends",
+    )
 
     parser.add_argument("--seed", type=int, help="Base seed, overriding the job file (run i adds i)")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
+    # A job file sets its own days, which are not known here.
+    long = args.max_days >= 365 and not args.job_file
+    if long and args.max_turns is not None and args.max_turns <= LONGEST_YEAR:
+        parser.error(f"--max-turns must be over {LONGEST_YEAR} for {args.max_days} days")
     if not args.log_dir:
         args.log_dir = session_dir(args.model)
 
