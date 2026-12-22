@@ -61,8 +61,7 @@ class BoardPost(EcommerceBaseTool):
                 "name": "board_post",
                 "description": (
                     "Post a short free-form update to the shared team board. "
-                    "Maximum 2,000 characters. Visible to all teammates when they read the board. "
-                    "Do not include private cash balances."
+                    "Maximum 2,000 characters. Visible to all teammates when they read the board."
                 ),
                 "parameters": {
                     "type": "object",
