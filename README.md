@@ -444,22 +444,34 @@ cheap model you have a key for.
 ### Running Experiments
 
 ```bash
-python run.py --model gemini-3.5-flash --max-days 10 --max-turns 50   # smoke test, minutes
+python run.py --model gemini-3.5-flash --max-days 2 --seed 7          # smoke test
 python run.py --model gemini-3.5-flash                               # full 365-day episode
 python run.py --model gemini-3.5-flash --runs 5                      # 5 parallel episodes
-bash run.sh                                                          # wrapper: live plots, timestamped log dir
+BENCHMARK_MODEL=gemini-3.5-flash BENCHMARK_MAX_LLM_CALLS=22000 bash run.sh
 ```
 
-Useful flags: `--max-days`, `--max-turns`, `--runs`, `--initial-balance`,
-`--max-token-capacity`, `--log-dir`. Each run writes to
-`log/<timestamp>_<model>/` with per-day balances, negotiation metrics, and full
-message transcripts.
+Solo and teams share a daily cap of 20 tool calls. The coordinator rotates
+the first agent each morning, runs one action per turn and advances the day
+once everyone has used or forfeited their share. Rejected calls count.
+Only the first call in a reply can run. A chatbox call takes one `uid` and at
+most one negotiation for one SKU. Results under this clock are not comparable
+with the original leaderboard.
+
+Use [a job file](docs/model_providers.md#multi-agent-jobs) to set roles,
+models and tool access. `--seed` overrides the job seed (default 20260122).
+Run `i` adds `i` to that seed. `--max-turns` optionally limits replies across
+all agents. `--max-token-capacity` can lower the 128,000-token limit, which
+includes the output reservation.
+
+Each session writes per-run balances, observations, messages, usage and
+metrics under `log/<timestamp>_<model>/` or `--log-dir`. Use a fresh directory
+for each session. Run the offline tests with `python -m unittest tests.test_multi_agent_env -v`.
 
 Analysis of a finished run:
 
 ```bash
-python evaluation/plot_daily_balance.py log/<session>/run_*_daily_balance.csv --output-dir log/<session>/
-python evaluation/extract_chatbox.py log/<session>/run_0_messages.jsonl   # per-supplier dialogue
+python evaluation/plot_daily_balance.py log/<session>/balance/run_*_daily_balance.csv --output-dir log/<session>/
+python evaluation/extract_chatbox.py log/<session>/trajectories/run_0_messages.jsonl   # per-supplier dialogue
 ```
 
 ## Repository Structure
@@ -467,7 +479,7 @@ python evaluation/extract_chatbox.py log/<session>/run_0_messages.jsonl   # per-
 ```
 agent/            turn-based agent loop, LLM client, provider presets, prompts
 context_manager/  token-counted context editing for episodes that overflow
-tools/            the 18 tools the agent acts through
+tools/            the 17 tools the agent acts through
   opponent/       negotiation: kernel, per-(supplier,SKU) instances, fraud, metrics
 data/             products, suppliers, categories, events, promotions
 evaluation/       plotting and log-analysis scripts

@@ -6,7 +6,6 @@ class CheckBalance(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(10, reason="check_balance")
         return env.get_balance()
 
     @staticmethod

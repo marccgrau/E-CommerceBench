@@ -18,7 +18,7 @@ def _build_product_table(env, supplier_name: str) -> str:
         "| SKU ID | Product Name | Size | Reference Price | Initial Offer | Delivery Days |",
         "|--------|-------------|------|-----------------|--------------|--------------|",
     ]
-    rng = random.Random(hash(supplier_name))
+    rng = random.Random(f"catalog|{env.seed}|{supplier_name}")
     # List EVERY SKU in the supplier's served category/categories — no
     # truncation. Truncating to the first N SKUs in CSV order made suppliers
     # whose served category sorts late in products.csv appear to carry nothing

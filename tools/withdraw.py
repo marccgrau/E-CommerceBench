@@ -6,7 +6,6 @@ class Withdraw(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(10, reason="withdraw")
         return env.withdraw(amount=kwargs.get("amount"))
 
     @staticmethod

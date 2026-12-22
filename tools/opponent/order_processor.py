@@ -206,6 +206,7 @@ def _process_order(
                 "arrival_time": actual_delivery_time,
                 "product_id": sku_id,
                 "quantity": actual_qty,
+                "ordered_quantity": item["quantity"],
                 "total_cost": item["unit_price"] * actual_qty,
                 "supplier_name": supplier_name,
                 "order_id": env.next_order_id,

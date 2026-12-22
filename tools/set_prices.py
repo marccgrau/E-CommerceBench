@@ -6,7 +6,6 @@ class SetPrices(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(10, reason="set_prices")
         return env.set_prices(store_id=kwargs["store_id"], prices=kwargs["prices"])
 
     @staticmethod

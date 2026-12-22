@@ -6,7 +6,6 @@ class OpenStore(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(60, reason="open_store")
         return env.open_store(
             store_type=kwargs["store_type"], store_name=kwargs["store_name"]
         )

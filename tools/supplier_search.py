@@ -6,7 +6,6 @@ class SupplierSearch(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(10, reason="supplier_search")
         return env.supplier_search(
             product_name=kwargs.get("product_name"),
             category=kwargs.get("category"),

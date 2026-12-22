@@ -6,7 +6,6 @@ class ListProducts(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(10, reason="list_products")
         return env.list_products(
             store_type=kwargs.get("store_type"), category=kwargs.get("category")
         )

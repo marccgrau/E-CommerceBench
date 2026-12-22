@@ -6,7 +6,6 @@ class JoinPromotion(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(10, reason="join_promotion")
         return env.join_promotion(
             store_id=kwargs["store_id"],
             event_name=kwargs["event_name"],

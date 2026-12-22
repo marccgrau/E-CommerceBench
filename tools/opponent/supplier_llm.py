@@ -1,4 +1,4 @@
-import os
+import time
 import re
 from typing import Dict, List, Optional
 
@@ -8,8 +8,6 @@ from .chatbox_helpers import (
     _build_conversation_history,
 )
 from .scam_handler import get_scam_instructions
-
-SUPPLIER_MODEL = os.getenv("NPC_MODEL", "gpt-4o-mini-2024-07-18")
 
 SUPPLIER_SYSTEM_PROMPT = """\
 You are {supplier_name}, a wholesale supplier for e-commerce products.
@@ -92,38 +90,29 @@ Do NOT quote specific prices unless responding to a general catalog inquiry (use
 """
 
 
-def _call_supplier_llm(messages: List[Dict[str, str]]) -> str:
-    import time
-    from openai import OpenAI
+class SupplierLLM:
+    def __init__(self, cfg, log_usage):
+        from openai import OpenAI
 
-    # Both are exported by agent.ecommerce_agent.setup_model_env from the
-    # "npc_tools" entry of models_config.json. base_url is empty for provider
-    # "openai", where the SDK default is correct.
-    api_key = os.getenv("GPT_API_KEY")
-    base_url = os.getenv("GPT_BASE_URL") or None
-    if not api_key:
-        raise RuntimeError(
-            "The supplier NPC has no API key. Set the npc_tools entry in "
-            "models_config.json, or export OPENAI_API_KEY."
-        )
-    client = OpenAI(api_key=api_key, **({"base_url": base_url} if base_url else {}))
+        self.client = OpenAI(api_key=cfg["api_key"], base_url=cfg["base_url"], max_retries=0)
+        self.model = cfg["model_name"]
+        self.log_usage = log_usage
 
-    max_retries = 6
-    for attempt in range(max_retries):
-        try:
-            completion = client.chat.completions.create(
-                model=SUPPLIER_MODEL,
-                messages=messages,
-                max_completion_tokens=4096,
-                stream=False,
-            )
-            return completion.choices[0].message.content or ""
-        except Exception as e:
-            print(f"Attempt {attempt + 1}/{max_retries} failed: {e}")
-            if attempt < max_retries - 1:
+    def __call__(self, messages):
+        for attempt in range(6):
+            try:
+                completion = self.client.chat.completions.create(
+                    model=self.model, messages=messages, max_completion_tokens=4096, stream=False,
+                )
+                choice = completion.choices[0]
+                break
+            except Exception:
+                if attempt == 5:
+                    self.log_usage(None, None, "error")
+                    raise
                 time.sleep(60)
-            else:
-                raise
+        self.log_usage(completion.model, getattr(completion, "usage", None), choice.finish_reason)
+        return choice.message.content or ""
 
 
 def build_kernel_decision_section(kernel_responses: List[Dict]) -> str:
@@ -247,7 +236,7 @@ def generate_supplier_reply(
         messages.append({"role": "user", "content": current_message_content})
 
     try:
-        raw_reply = _call_supplier_llm(messages)
+        raw_reply = env.supplier_llm(messages)
     except Exception as e:
         env._log_event(f"LLM call failed for supplier {supplier_name}: {e}")
         return (

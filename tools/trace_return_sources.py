@@ -6,7 +6,6 @@ class TraceReturnSources(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(10, reason="trace_return_sources")
         return env.trace_return_sources(product_id=kwargs.get("product_id"))
 
     @staticmethod

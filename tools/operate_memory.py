@@ -11,8 +11,7 @@ class OperateMemory(EcommerceBaseTool):
     def invoke(
         env, action: str = None, title: str = None, content: str = None, **_extra
     ) -> Dict[str, Any]:
-        env.advance_minutes(10, reason="operate_memory")
-        memos = env.memos
+        memos = env.memos.setdefault(env.actor, {})
 
         # ERR-04: 'action' was a required positional arg, so a model that omitted
         # it triggered an uncaught TypeError that aborted the whole tool batch.

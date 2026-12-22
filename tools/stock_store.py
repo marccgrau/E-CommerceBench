@@ -6,7 +6,6 @@ class PublishToStore(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(20, reason="publish_to_store")
         return env.publish_to_store(store_id=kwargs["store_id"], plan=kwargs["plan"])
 
     @staticmethod

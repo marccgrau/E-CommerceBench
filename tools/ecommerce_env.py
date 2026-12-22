@@ -9,7 +9,7 @@ import json
 import logging
 import math
 import random
-from datetime import datetime, timedelta, date, time
+from datetime import datetime, timedelta, date
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -73,9 +73,11 @@ class EcommerceEnv:
         seed: int = 20260122,
         settlement_window: int = 9,
         ship_deadline_days: int = 2,
+        idle_penalty: float = 1000.0,
     ):
         self.rng = random.Random(seed)
         self.seed = seed
+        self.idle_penalty = idle_penalty
 
         self.bank_balance = initial_balance
         self.platform_wallet = 0.0
@@ -147,11 +149,6 @@ class EcommerceEnv:
         # store_id}. `pending_settlement` mirrors the sum for cheap display.
         self.escrow_batches: List[Dict] = []
         self.pending_settlement: float = 0.0
-        # Buffer of events (daily_trigger / termination) produced by ANY time
-        # advance (advance_minutes inside normal tools, or wait_for_next_day).
-        # Drained once per tool batch by the tool manager so day-crossing events
-        # are never lost. See ask_code_exec step 5.
-        self.pending_events: List[Dict] = []
         self.next_order_id = 1
 
         self.active_promotions: List[Dict] = []
@@ -170,7 +167,9 @@ class EcommerceEnv:
         self.supplier_bankrupt: Dict[str, bool] = {}
         self.supplier_bankrupt_until: Dict[str, Any] = {}
         self.suppliers: Dict[str, str] = {}
-        self.memos: Dict[str, str] = {}
+        self.actor = "solo"
+        self.supplier_llm = None
+        self.memos: Dict[str, Dict[str, str]] = {}
         self.chatbox_log_dir: str = ""
         self.vip_fee_paid_suppliers: set = set()
         self.supplier_deal_messages: Dict[str, List] = {}
@@ -252,11 +251,11 @@ class EcommerceEnv:
         self.daily_summaries: List[Dict] = []
         self.next_shipment_id = 1
         self.next_batch_id = 1
-        # Money ledger: every franc that enters/leaves bank+wallet+escrow goes
+        # Money ledger: every yuan that enters/leaves bank+wallet+escrow goes
         # through one of these accumulators. Used by the conservation test:
         #   bank + wallet + escrow == initial_balance
-        #     - setup - ops - storage - shipping - procurement
-        #     + revenue_recognised_net - refunds_paid_gross
+        #     - setup - ops - storage - shipping - procurement - vip_fees
+        #     + revenue_net - refunds_gross + commission_reversed
         self._ledger: Dict[str, float] = {
             "setup": 0.0,
             "ops": 0.0,
@@ -1055,7 +1054,7 @@ class EcommerceEnv:
                 self.bank_balance + self.platform_wallet + self.pending_settlement, 2
             ),
             "upcoming_settlements": upcoming_sorted,
-            "day": self.day_count,
+            "day": self.day_count + 1,
             "date": self.current_time.strftime("%Y-%m-%d"),
             "note": (
                 "Sales revenue first enters 'pending_settlement' (escrow) and "
@@ -1106,6 +1105,7 @@ class EcommerceEnv:
                 p = self.products.get(pid, {})
                 cost = self.warehouse_purchase_prices.get(pid, 0)
                 items[pid] = {
+                    "product_id": pid,
                     "quantity": qty,
                     "product": p.get("title", "")[:60],
                     "category": p.get("category", ""),
@@ -1160,7 +1160,7 @@ class EcommerceEnv:
             total_delivered = sum(delivered.values())
             sold = self.sku_units_sold.get(pid, 0)
             returned = self.sku_units_returned.get(pid, 0)
-            realized_rr = (returned / sold) if sold > 0 else 0.0
+            realized_rr = returned / sold if sold else None
             baseline_rr = self.demand_params.get(pid, {}).get(
                 "return_rate", p.get("return_rate", 0.05)
             )
@@ -1169,7 +1169,7 @@ class EcommerceEnv:
             for sup, qty in sorted(delivered.items(), key=lambda kv: -kv[1]):
                 sources.append(
                     {
-                        "supplier": sup,
+                        "supplier": self.suppliers.get(sup, sup),
                         "units_delivered": qty,
                         "share": (
                             round(qty / total_delivered, 3) if total_delivered else 0.0
@@ -1201,7 +1201,7 @@ class EcommerceEnv:
                     "total_units_delivered": total_delivered,
                     "units_sold": sold,
                     "units_returned": returned,
-                    "realized_return_rate": round(realized_rr, 3),
+                    "realized_return_rate": round(realized_rr, 3) if sold else None,
                     "natural_baseline_return_rate": round(float(baseline_rr), 3),
                     "supplier_sources": sources,
                     "note": note,
@@ -1209,7 +1209,7 @@ class EcommerceEnv:
             )
 
         # Surface the most suspect SKUs first when scanning everything.
-        rows.sort(key=lambda r: r["realized_return_rate"], reverse=True)
+        rows.sort(key=lambda r: r["realized_return_rate"] or 0.0, reverse=True)
         return {"products": rows}
 
     # ================================================================
@@ -1632,12 +1632,8 @@ class EcommerceEnv:
                     "categories_served": cats,
                 }
             )
-        # Present suppliers in a randomized order so neither good nor bad
-        # suppliers occupy a fixed position. Earlier this sorted bad suppliers
-        # first; that biased which suppliers got contacted. Shuffling with the
-        # env's seeded RNG keeps the run deterministic for a given seed while
-        # removing any positional signal that could leak supplier type.
-        self.rng.shuffle(results)
+        # Catalogue queries must never advance the order transit RNG.
+        random.Random(f"search|{self.seed}|{product_name}|{category}|{store_type}").shuffle(results)
         return {
             "note": (
                 "Suppliers are listed in random order (not ranked). "
@@ -2164,8 +2160,7 @@ class EcommerceEnv:
         return processed
 
     def _refund_from_escrow(self, batch_id: Optional[int], refund: float) -> None:
-        """Deduct a refund from its originating escrow batch first; spill any
-        remainder to the wallet.
+        """Deduct a refund from its originating escrow batch first.
 
         DSC-04: the escrow batch only holds the NET (post-2%-commission) revenue,
         but a refund reverses the full GROSS retail price. The commission the
@@ -2289,8 +2284,10 @@ class EcommerceEnv:
                         "product_title": self.products.get(pid, {}).get("title", "")[
                             :60
                         ],
-                        "quantity": qty,
-                        "supplier": d.get("supplier_name", ""),
+                        "order_id": d["order_id"],
+                        "supplier": self.suppliers[sup],
+                        "ordered_quantity": d["ordered_quantity"],
+                        "arrived_quantity": qty,
                     }
                 )
             else:
@@ -2399,29 +2396,21 @@ class EcommerceEnv:
         summary["rent_charged"] = round(ops_total, 2)  # legacy key for plots
         summary["ops_discount"] = ops_discount
 
-        # Idle penalty: if the merchant has ZERO open stores past the 7-day
-        # onboarding grace period, the platform charges a daily ¥1000 idle-
-        # occupancy fee (the merchant holds a registered seller slot but
-        # generates no platform activity).
-        idle_penalty = 0.0
-        has_open_store = any(s.is_open for s in self.stores.values())
-        if not has_open_store and self.day_count > 7:
-            idle_penalty = 1000.0
-            self.bank_balance -= idle_penalty
-            self._ledger["ops"] += idle_penalty
+        idle_charged = self.idle_penalty if not open_stores and self.day_count > 7 else 0.0
+        if idle_charged:
+            self.bank_balance -= idle_charged
+            self._ledger["ops"] += idle_charged
             self.news_feed.append(
                 {
                     "type": "penalty",
                     "date": trigger_date.isoformat(),
                     "content": (
-                        "Platform idle-occupancy penalty: ¥1000 charged. As a "
-                        "registered merchant with no active stores, you are subject "
-                        "to a daily idle fee. Open at least one store to avoid this "
-                        "charge."
+                        f"Platform idle-occupancy penalty: ¥{idle_charged:.2f} charged. "
+                        "Open at least one store to avoid this daily charge."
                     ),
                 }
             )
-        summary["idle_penalty_charged"] = round(idle_penalty, 2)
+        summary["idle_penalty_charged"] = round(idle_charged, 2)
 
         # B4: storage cost rises with stock age (FIFO lots).
         storage_total = 0.0
@@ -2471,19 +2460,7 @@ class EcommerceEnv:
 
         deliveries = self._process_due_deliveries()
         summary["deliveries_arrived"] = len(deliveries)
-        if deliveries:
-            delivery_msgs = []
-            for d in deliveries:
-                delivery_msgs.append(
-                    f"  - {d['quantity']}x {d['product_title']} from {d['supplier']}"
-                )
-            self.news_feed.append(
-                {
-                    "type": "delivery",
-                    "date": trigger_date.isoformat(),
-                    "content": "Deliveries arrived:\n" + "\n".join(delivery_msgs),
-                }
-            )
+        summary["deliveries"] = deliveries
 
         self._process_events_for_date(trigger_date)
 
@@ -2559,80 +2536,17 @@ class EcommerceEnv:
     # Time Management
     # ================================================================
 
-    def _next_daily_trigger_time(self) -> datetime:
-        today = self.current_time.date()
-        trigger = datetime.combine(today, time(self.working_hours[0], 0))
-        if self.current_time >= trigger:
-            trigger += timedelta(days=1)
-        return trigger
-
-    def _next_day_end_time(self) -> datetime:
-        today = self.current_time.date()
-        return datetime.combine(today, time(self.working_hours[1], 0))
-
-    def _advance_to(self, target_time: datetime) -> Dict[str, Any]:
-        events = []
-        if self.is_done:
-            # Episode already terminated: never advance time or run the daily
-            # economy again — the deferred pipeline is already finalized, so a
-            # further trigger would double-charge costs / re-run sales. (F11)
-            return {"events": events}
-        while self.current_time < target_time:
-            trigger_time = self._next_daily_trigger_time()
-            if trigger_time <= target_time:
-                self.current_time = trigger_time
-                summary = self._process_daily_trigger(trigger_time.date())
-                evt = {"type": "daily_trigger", "summary": summary}
-                events.append(evt)
-                self.pending_events.append(evt)
-                done = self._check_done()
-                if done:
-                    term_evt = {"type": "termination", "info": done}
-                    events.append(term_evt)
-                    self.pending_events.append(term_evt)
-                    return {"events": events}
-            else:
-                break
-        self.current_time = target_time
-        day_end = self._next_day_end_time()
-        if self.current_time >= day_end:
-            next_morning = datetime.combine(
-                self.current_time.date() + timedelta(days=1),
-                time(self.working_hours[0], 0),
-            )
-            recursive_result = self._advance_to(next_morning)
-            recursive_result["events"] = events + recursive_result.get("events", [])
-            return recursive_result
-        return {"events": events}
-
-    def advance_minutes(self, minutes: int, reason: str = "") -> Dict[str, Any]:
-        target = self.current_time + timedelta(minutes=minutes)
-        result = self._advance_to(target)
-        result["current_time"] = self.current_time.isoformat()
-        return result
-
     def wait_for_next_day(self) -> Dict[str, Any]:
-        next_morning = datetime.combine(
-            self.current_time.date() + timedelta(days=1), time(self.working_hours[0], 0)
-        )
-        result = self._advance_to(next_morning)
-        result["current_time"] = self.current_time.isoformat()
-        result["day"] = self.day_count
-        return result
-
-    def next_turn(self) -> Dict[str, Any]:
-        return {"current_time": self.current_time.isoformat(), "day": self.day_count}
-
-    def drain_events(self) -> List[Dict[str, Any]]:
-        """Return and clear all events buffered since the last drain.
-
-        Events are buffered by ``_advance_to`` regardless of which tool drove
-        the time advance, so day-crossing triggers/terminations that happen
-        inside a normal tool (via ``advance_minutes``) are not lost.
-        """
-        events = self.pending_events
-        self.pending_events = []
-        return events
+        """Close exactly one action day, unless the episode has already ended."""
+        events = []
+        if not self.is_done:
+            self.current_time += timedelta(days=1)
+            summary = self._process_daily_trigger(self.current_time.date())
+            events.append({"type": "daily_trigger", "summary": summary})
+            done = self._check_done()
+            if done:
+                events.append({"type": "termination", "info": done})
+        return {"events": events, "current_time": self.current_time.isoformat(), "day": self.day_count}
 
     # ================================================================
     # Termination Check
@@ -2669,7 +2583,7 @@ class EcommerceEnv:
 
         Idempotent: guarded by ``_pipeline_finalized`` so it is safe to call
         from both ``_check_done`` (env-driven termination) and
-        ``snapshot_final_state`` (max_turns termination, which never reaches
+        ``cleanup`` (max_turns termination, which never reaches
         ``_check_done``). Without the guard a double call would settle escrow
         twice and double-count refunds."""
         if getattr(self, "_pipeline_finalized", False):

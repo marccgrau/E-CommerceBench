@@ -227,9 +227,9 @@ class KernelManager:
 
             # Generate the supplier's opening offer
             opening = kernel.get_action(k=1, p_a=None)
-            self._last_kernel_prices[key] = opening.price
+            self._last_kernel_prices[key] = round(opening.price, 2)
             self._round_counters[key] = 2
-            self.tracker.record_supplier_offer(supplier_name, sku_id, opening.price)
+            self.tracker.record_supplier_offer(supplier_name, sku_id, self._last_kernel_prices[key])
 
         return self._kernels[key]
 
@@ -416,13 +416,14 @@ class KernelManager:
             }
 
         # Counter-offer
-        self._last_kernel_prices[key] = cp_action.price
-        self.tracker.record_supplier_offer(supplier_name, sku_id, cp_action.price)
+        price = round(cp_action.price, 2)
+        self._last_kernel_prices[key] = price
+        self.tracker.record_supplier_offer(supplier_name, sku_id, price)
         return {
             "sku_id": sku_id,
             "product_name": product_name,
             "decision": "Offer",
-            "price": cp_action.price,
+            "price": price,
             "agreed_price": None,
             "round": k,
             "sentiment_cue": cp_action.sentiment_cue,
@@ -470,6 +471,9 @@ class KernelManager:
         """Deprecated: use commit_agreement. Kept for callers that expect the
         old name; behaves identically (commits the pending agreement)."""
         self.commit_agreement(supplier_name, sku_id)
+
+    def cycle(self, supplier_name: str, sku_id: str) -> int:
+        return self._order_cycle.get((supplier_name, sku_id), 0)
 
     def get_last_offer(self, supplier_name: str, sku_id: str) -> Optional[float]:
         """Get the supplier's last offered price for a given SKU."""

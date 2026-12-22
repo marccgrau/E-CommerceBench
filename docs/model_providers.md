@@ -6,7 +6,7 @@
 ```bash
 export GEMINI_API_KEY=...
 export OPENAI_API_KEY=sk-...   # the supplier NPC defaults to gpt-4o-mini
-python run.py --model gemini-3.5-flash --max-days 10 --max-turns 50   # smoke test
+python run.py --model gemini-3.5-flash --max-days 2 --seed 7   # smoke test
 python run.py --model gemini-3.5-flash                                # full 365-day episode
 ```
 
@@ -58,12 +58,17 @@ Optional fields:
 
 - `api_key` — omit it and the provider's standard variable supplies it; write
   `"${MY_VAR}"` to name your own.
-- `effort` — `low` | `medium` | `high` | `xhigh` | `max`. Sent as
-  `reasoning_effort` on the chat-completions path, and converted to a thinking
-  token budget on the native Anthropic path. Omit it to request no effort at all.
-  A runtime `MODEL_EFFORT` overrides every entry.
-- `extra_body` — vendor-documented request-body fields, merged into every
-  request. This is how a family's thinking switch is turned on without the client
+- `effort` sets chat `reasoning_effort`, Responses `reasoning.effort` (default
+  `high`) or Anthropic `output_config.effort`. Choose a value supported by the model.
+- `thinking` configures the Anthropic Messages API. The shipped Claude entries
+  use `{"type": "adaptive"}`. At `max` effort the client reserves at least 36,864 tokens.
+- `temperature` is optional and omitted when thinking is enabled.
+- `reasoning_roundtrip` enables encrypted reasoning replay for Responses.
+- `rates` records USD per million tokens, e.g.
+  `{"version": "example", "input": 1, "output": 4, "cached_input": 0.5, "cache_write": 1}`.
+  Missing cache rates default to the input rate. Without rates or usage the cost is null.
+- `extra_body` — vendor-documented request-body fields, merged into chat
+  requests. This is how a family's thinking switch is turned on without the client
   knowing anything about that family:
 
   ```json
@@ -77,14 +82,43 @@ Optional fields:
   }
   ```
 
-- `thinking_env` — the environment variable that turns on extended reasoning,
-  currently `CLAUDE_THINKING`. A list is allowed if a model needs more than one.
 - `api_style` — `chat` (default) or `responses` for the OpenAI Responses API.
 
 Pick exact model ids, not moving aliases such as `gemini-flash-latest`: an alias
 silently changes which model produced a result, which makes a run
 irreproducible. Note also that a model appearing in a provider's model listing is
 not proof it is callable — `gemini-2.5-pro` lists but returns 404 for new keys.
+
+## Multi-agent jobs
+
+Save this example as `job.json` and run
+`python run.py --model gemini-3.5-flash --job-file job.json` with the agent
+and supplier credentials set.
+
+```json
+{
+  "agent_info": {"max_day": 2, "seed": 7},
+  "agents": [
+    {"agent_id": "a", "agent_role": "buyer", "instructions": "Source inventory.",
+     "allowed_tools": ["supplier_search", "chatbox", "check_balance"]},
+    {"agent_id": "b", "agent_role": "manager", "model": "claude-opus-4-8",
+     "overrides": {"effort": "high", "api_key": "${AGENT_B_KEY}"}}
+  ]
+}
+```
+
+Each agent has a private context, client and memos. Everyone sees the same
+daily briefing and shares the business. IDs must be unique. Choose a roster
+size that divides 20 evenly. Omitting `agents` runs Solo. Omitting
+`allowed_tools` permits all 17 base tools. The runner checks permissions on
+every call and ignores legacy `tool_schemas`.
+
+The job's `agent_info` fields override CLI defaults individually, except
+for an explicit `--seed`. An agent inherits `--model` unless it specifies
+`model`. Its `overrides` replace individual registry fields before key
+resolution. Instructions are appended to the protected system message once.
+The bundled tokenizer estimates input size across providers. The usage log
+records that estimate alongside each provider's reported counts.
 
 ## Gemini and thought signatures
 
@@ -109,7 +143,7 @@ not use signatures. See Google's
 renders dialogue into natural language. Every price, concession and accept or
 reject decision comes from the deterministic kernel, which the renderer cannot
 override, so a small cheap model is the right choice and does not affect the
-economics. It takes the same fields as any other entry.
+economics. Use an OpenAI-compatible chat provider for this entry. Its credentials and rates are independent of the agents.
 
 ## A private registry
 

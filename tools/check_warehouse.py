@@ -6,7 +6,6 @@ class CheckWarehouse(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(10, reason="check_warehouse")
         return env.get_warehouse()
 
     @staticmethod

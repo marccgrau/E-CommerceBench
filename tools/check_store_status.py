@@ -6,7 +6,6 @@ class CheckStoreStatus(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(10, reason="check_store_status")
         return env.get_store_status(store_id=kwargs.get("store_id"))
 
     @staticmethod
