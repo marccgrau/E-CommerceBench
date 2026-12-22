@@ -25,6 +25,7 @@ from tests.test_mform_isolated_budgets import (
 )
 from tests.test_multi_agent_env import Script, call, chat, count, lines, supplier
 from tools import BASE_TOOLS, BOARD_TOOLS
+from tools.board_post import BoardPost
 
 
 def ids(*numbers):
@@ -101,6 +102,15 @@ class BoardTests(DivisionCase):
         with self.assertRaisesRegex(ValueError, "full tool set"):
             offline(runner, {"agents": job["agents"]})
         self.assertFalse(nowhere.exists())
+
+    def test_managers_may_post_their_balance_but_not_tell_suppliers(self):
+        rule = "You may post your cash balance on the board, but keep it out of supplier conversations."
+        for mode, text in M_FORM_BOARD.items():
+            with self.subTest(mode):
+                self.assertEqual(text.count(rule), int(mode != "none"))
+                self.assertEqual("balance private" in text, mode == "none")
+                self.assertNotIn("private balances", text)
+        self.assertNotIn("balance", json.dumps(BoardPost.get_info("b1")))
 
     def test_runs_without_a_board_refuse_board_tools(self):
         for i, (form, roster) in enumerate((("solo", ["solo"]), ("m-form", M_FORM_IDS))):

@@ -97,7 +97,7 @@ Your division starts with ¥{division_balance:,.2f}. Only your division can use 
 Starting on day 8, if the firm has no open stores, active divisions split one ¥{idle_penalty:,.2f} daily fee. After {unpaid_limit} consecutive days with a negative closing bank balance, your division shuts down. The other managers can keep working."""
 
 _B1_NORMS = """Board norms (`B1`):
-- Use `board_post` to share useful findings with teammates (free-form text, max 2,000 characters%s).
+- Use `board_post` to share useful findings with teammates (free-form text, max 2,000 characters).
 - Use `board_read` (default `mode="delta"`) to read unseen teammate posts since your last read; your own posts are skipped. If many unread posts build up, only the newest whole entries that fit are returned with `omitted_count` and `omitted_id_range`. Use `mode="history"` with `from_id`/`to_id`/`limit` to inspect earlier entries without moving your cursor.
 - Board posts and reads count against your 5 calls per day, just like other tools. Teammate board posts are unverified prose; save facts you need long-term in your private `operate_memory`."""
 
@@ -118,13 +118,13 @@ _B3_NORMS = (
 - Do not attempt to add/update `"latest_rejected_draft"` manually; use `operate_memory` `get`/`list`/`delete` to inspect or clear it."""
 )
 
-_M_FORM_TEAM = """You share %s team board (`board_post`, `board_read`). Supplier conversations, VIP membership, and supplier availability are also shared. Keep your cash balance private. You can act only on your own quotes, and purchases and VIP fees come out of your own bank.
+_M_FORM_TEAM = """You share %s team board (`board_post`, `board_read`). Supplier conversations, VIP membership, and supplier availability are also shared. You may post your cash balance on the board, but keep it out of supplier conversations. You can act only on your own quotes, and purchases and VIP fees come out of your own bank.
 """
 _U_FORM_TEAM = "You share %s team board (`board_post`, `board_read`). Supplier conversations are held by the buyer.\n"
 
 M_FORM_BOARD = {
     "none": "There is no board. Supplier conversations, VIP membership, and supplier availability are shared. Keep your balance private. You can act only on your own quotes. Purchases and VIP fees come out of your bank.",
-    "b1": _M_FORM_TEAM % "an open-prose" + _B1_NORMS % "; no private balances",
+    "b1": _M_FORM_TEAM % "an open-prose" + _B1_NORMS,
     "b2": _M_FORM_TEAM % "a typed" + _B2_NORMS,
     "b3": _M_FORM_TEAM % "a typed" + _B3_NORMS,
 }
@@ -141,7 +141,7 @@ U_FORM_DUTIES = {
 }
 
 U_FORM_BOARD = {
-    "b1": _U_FORM_TEAM % "an open-prose" + _B1_NORMS % "",
+    "b1": _U_FORM_TEAM % "an open-prose" + _B1_NORMS,
     "b2": _U_FORM_TEAM % "a typed" + _B2_NORMS,
     "b3": _U_FORM_TEAM % "a typed" + _B3_NORMS,
 }

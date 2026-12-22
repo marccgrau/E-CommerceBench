@@ -118,7 +118,7 @@ class OrderGateTests(OrderGateCase):
                 self.assertNotRegex(
                     prompt,
                     r"(?i)processed automatically|your division|division's|you can open up to 4"
-                    r"|portfolio|you go bankrupt|cash balance private|private balances|no board",
+                    r"|portfolio|you go bankrupt|your cash balance|private balances|no board",
                 )
                 names = outside[key]
                 return [call(names[n - 1]) if n <= len(names) else call("board_read")]
