@@ -9,9 +9,11 @@ from typing import Any, Dict, Optional
 from agent.observations import dumps
 from tools.validation import ToolInputError
 
+from .schema import ENTRY_TYPES, validate_b2_post
+
 logger = logging.getLogger(__name__)
 
-BOARD_MODES = ("none", "b1")
+BOARD_MODES = ("none", "b1", "b2")
 BOARD_ENTRY_MAX_CHARS = 2_000
 BOARD_ENTRY_MAX_SERIALIZED = 4_096  # JSON escapes one control character as six
 BOARD_READ_ENVELOPE_CHARS = 32_768  # stays below observations.MAX_RESULT_CHARS, so never cut
@@ -50,7 +52,7 @@ class PendingBoardDelivery:
     audit: Dict[str, Any]
 
 
-def admit_prose(raw_args, *, author_role):
+def admit_prose(raw_args, *, author_role, max_day):
     """B1 admission. validate_call has already rejected missing and blank content."""
     content = raw_args["content"]
     if len(content) > BOARD_ENTRY_MAX_CHARS:
@@ -58,6 +60,9 @@ def admit_prose(raw_args, *, author_role):
             "entry_too_long", f"Board post exceeds {BOARD_ENTRY_MAX_CHARS} characters."
         )
     return {"entry_type": "prose", "content": content}
+
+
+VALIDATORS = {"b1": admit_prose, "b2": validate_b2_post}
 
 
 def _entry_seq(name, entry_id, default):
@@ -76,13 +81,14 @@ class BoardStore:
     once the result is ready to send, so a failed delivery loses nothing.
     """
 
-    def __init__(self, mode, *, audit_fp=None, validator=admit_prose):
+    def __init__(self, mode, *, audit_fp=None, validator=None):
         if mode not in BOARD_MODES or mode == "none":
             raise ValueError(f"Unsupported board mode: {mode}")
         self.mode = mode
         self.pending = None  # set by board_read, taken by the dispatcher
         self._audit_fp = audit_fp
-        self._validator = validator  # returns the BoardEntry fields of an admitted post
+        # Returns the BoardEntry fields of an admitted post.
+        self._validator = validator or VALIDATORS[mode]
         self._entries = []
         self._cursors = {}
 
@@ -94,7 +100,7 @@ class BoardStore:
 
     def post(self, *, author_id, agent_role, raw_args, **at):
         """Append one entry. `at` holds day, round_, sim_time, sequence and call_id."""
-        fields = self._validator(raw_args, author_role=agent_role)
+        fields = self._validator(raw_args, author_role=agent_role, max_day=at["day"])
         seq = len(self._entries) + 1
         entry = BoardEntry(
             entry_seq=seq,
@@ -251,9 +257,15 @@ class BoardStore:
         except (TypeError, ValueError, RecursionError):
             args = None
         if kind == "post":
-            content = args.get("content") if isinstance(args, dict) else None
+            args = args if isinstance(args, dict) else {}
+            if self.mode == "b1":
+                content = args.get("content")
+                sent = {"content_chars": len(content) if isinstance(content, str) else None}
+            else:
+                entry_type = args.get("entry_type")
+                sent = {"entry_type": entry_type if entry_type in ENTRY_TYPES else None}
             fields = {
-                "content_chars": len(content) if isinstance(content, str) else None,
+                **sent,
                 "serialized_chars": None,
                 "stashed": False,
                 **details,

@@ -187,7 +187,7 @@ In `B1`, `BoardPost.get_info(board_mode="b1")` advertises:
   "type": "function",
   "function": {
     "name": "board_post",
-    "description": "Post a short free-form update to the shared team board. Maximum 2,000 characters. Visible to all teammates when they read the board. Do not include private cash balances.",
+    "description": "Post a short free-form update to the shared team board. Maximum 2,000 characters. Visible to all teammates when they read the board.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -381,9 +381,9 @@ Inside `EcommerceToolManager.dispatch(...)`:
 In `M-Form × B1`, replace the third paragraph of Spec 03 §3.1's `## Your Role` block (which begins `"There is no board."`) with:
 
 ```text
-You share an open-prose team board (`board_post`, `board_read`). Supplier conversations, VIP membership, and supplier availability are also shared. Keep your cash balance private. You can act only on your own quotes, and purchases and VIP fees come out of your own bank.
+You share an open-prose team board (`board_post`, `board_read`). Supplier conversations, VIP membership, and supplier availability are also shared. You may post your cash balance on the board, but keep it out of supplier conversations. You can act only on your own quotes, and purchases and VIP fees come out of your own bank.
 Board norms (`B1`):
-- Use `board_post` to share useful findings with teammates (free-form text, max 2,000 characters; no private balances).
+- Use `board_post` to share useful findings with teammates (free-form text, max 2,000 characters).
 - Use `board_read` (default `mode="delta"`) to read unseen teammate posts since your last read; your own posts are skipped. If many unread posts build up, only the newest whole entries that fit are returned with `omitted_count` and `omitted_id_range`. Use `mode="history"` with `from_id`/`to_id`/`limit` to inspect earlier entries without moving your cursor.
 - Board posts and reads count against your 5 calls per day, just like other tools. Teammate board posts are unverified prose; save facts you need long-term in your private `operate_memory`.
 ```

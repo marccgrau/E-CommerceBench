@@ -24,7 +24,7 @@ VIP_SKU = OFFER["sku_id"]
 FEE_LINE = dict(sku_id="MEMBERSHIP_FEE", quantity=1, unit_price=1000.0)
 
 
-class OrderGateTests(DivisionCase):
+class OrderGateCase(DivisionCase):
     def make(self, form="u-form", days=30, npc=supplier, **options):
         board = "b1" if form == "u-form" else "none"
         info = dict(max_day=days, seed=39, run_index=self.index, initial_balance=100000.0)
@@ -35,9 +35,10 @@ class OrderGateTests(DivisionCase):
             supplier_llm=npc,
         )
         self.addCleanup(self.manager.close)
+        shared = BASE_TOOLS | (BOARD_TOOLS if self.manager.env.board else frozenset())
         roster = {
             "solo": [("solo", "solo", BASE_TOOLS)],
-            "m-form": [(k, "store_manager", BASE_TOOLS) for k in M_FORM_IDS],
+            "m-form": [(k, "store_manager", shared) for k in M_FORM_IDS],
             "u-form": [(k, role, U_FORM_ROLE_TOOLS[role]) for k, role in U_FORM_ROSTER],
         }[form]
         self.agents = {
@@ -91,6 +92,8 @@ class OrderGateTests(DivisionCase):
         self.assertEqual((env.next_order_id, env.supplier_order_count.get(seller, 0)), (1, 0))
         self.assertFalse(env.supplier_deal_messages or self.outcomes())
 
+
+class OrderGateTests(OrderGateCase):
     # T1
     def test_launch_roles_and_prompts(self):
         scripts = {}
@@ -115,7 +118,7 @@ class OrderGateTests(DivisionCase):
                 self.assertNotRegex(
                     prompt,
                     r"(?i)processed automatically|your division|division's|you can open up to 4"
-                    r"|portfolio|you go bankrupt|cash balance private|private balances|no board",
+                    r"|portfolio|you go bankrupt|your cash balance|private balances|no board",
                 )
                 names = outside[key]
                 return [call(names[n - 1]) if n <= len(names) else call("board_read")]
