@@ -137,6 +137,8 @@ After validation apply ownership checks inside the environment before reading bu
 
 **Shipment selection.** Pass `kwargs.get("shipment_ids")` into `get_pending_shipments(shipment_ids=None)` as well as `ship_orders(shipment_ids=None, speed=None)`. Use one selector for both. Start with the caller's pending queue, retaining only rows whose historical store passes `can_manage`. Omission selects all eligible rows in queue order. For a supplied list form `wanted = set(shipment_ids)` and select in that same order. If the selected ID set differs from `wanted`, return `{"success":false,"error":"No matching pending shipments."}` for the entire call before listing or shipping. This covers unknown, stale, foreign and mixed IDs, irrespective of order. Duplicates select once. `[]` selects none. An empty selection lists zero rows or returns the same no-match shipping error. JSON null remains invalid. Remove only successfully shipped IDs from the original queue.
 
+**Amended after the first live runs:** `shipment_ids` filters `ship` only. `list` ignores it and returns all the caller's eligible rows, as in the original benchmark. GPT models send `[]` when they mean all, so the filtered list looked empty to them and they never shipped.
+
 In the tool descriptions from Section 2.1 use “your stores”, “your warehouse”, “your product history” and “your pending shipments”. State that shipment IDs filter both actions, omission selects all eligible rows, and any unavailable ID rejects the whole request. State that listing preserves storage charges until sale or liquidation. In `chatbox` explain that supplier history is shared but each manager acts on their own offers.
 
 ### 4.2 Ownership through the transaction

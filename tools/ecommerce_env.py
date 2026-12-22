@@ -1066,15 +1066,12 @@ class EcommerceEnv:
             return None
         return rows
 
-    def get_pending_shipments(self, shipment_ids=None) -> Dict[str, Any]:
+    def get_pending_shipments(self) -> Dict[str, Any]:
         """List sold-but-unshipped orders the agent must ship before their
         deadline (else they cancel: lost sale + reputation hit)."""
         today = self.current_time.date()
         items = []
-        targets = self._select_shipments(self.account, shipment_ids)
-        if targets is None:
-            return {"success": False, "error": "No matching pending shipments."}
-        for s in targets:
+        for s in self._select_shipments(self.account, None):
             days_left = (s["deadline"] - today).days
             items.append(
                 {

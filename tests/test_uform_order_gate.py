@@ -219,12 +219,12 @@ class OrderGateTests(OrderGateCase):
             self.sale(key, sid)
         closed = self.act(OP1, "close_store", store_id=one, liquidate=True)
         self.assertNotIn("bank_balance", closed)
-        for action in ("list", "ship"):
-            mixed = self.act(OP1, "ship_orders", action=action, shipment_ids=[1, 2])
-            self.assertEqual(mixed["error"], "No matching pending shipments.")
+        mixed = self.act(OP1, "ship_orders", action="ship", shipment_ids=[1, 2])
+        self.assertEqual(mixed["error"], "No matching pending shipments.")
         self.assertEqual(len(env.accounts["firm"].pending_shipments), 3)
-        listed = self.act(OP1, "ship_orders", action="list")["pending_shipments"]
-        self.assertEqual([s["shipment_id"] for s in listed], [1, 3])
+        for args in ({}, {"shipment_ids": []}, {"shipment_ids": [1, 2]}):
+            listed = self.act(OP1, "ship_orders", action="list", **args)["pending_shipments"]
+            self.assertEqual([s["shipment_id"] for s in listed], [1, 3])
         shipped = self.act(OP1, "ship_orders")
         self.assertEqual(shipped["shipped_count"], 2)
         self.assertFalse({"bank_balance", "pending_settlement"} & set(shipped))
