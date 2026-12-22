@@ -1,6 +1,7 @@
 """Resolve one job and run all its agents on the same simulator."""
 
 import json
+import math
 import os
 import re
 from datetime import datetime
@@ -8,12 +9,13 @@ from pathlib import Path
 
 from context_manager.base import CLEAR_AT_LEAST, ContextManager, load_token_counter
 from tools import BASE_TOOLS, ECOMMERCE_TOOL_SCHEMAS, TOOL_REGISTRY
+from tools.ecommerce_env import M_FORM_IDS
 
 from . import providers
 from .coordinator import DAILY_ACTION_CAP, AgentInstance, run_episode
 from .ecommerce_tool_manager import EcommerceToolManager
 from .llm_client import MultiProviderClient
-from .prompts import CONTEXT_WINDOW_PROMPT, SYSTEM_PROMPT, USER_PROMPT
+from .prompts import CONTEXT_WINDOW_PROMPT, M_FORM_PROMPT, M_FORM_ROLE, SYSTEM_PROMPT, USER_PROMPT
 
 
 def load_models_config():
@@ -59,6 +61,7 @@ class EcommerceBenchAgent:
         log_dir=None,
         run_index: int = 0,
         seed=None,
+        org_form="solo",
     ):
         self.model = model
         self.max_tokens = max_tokens
@@ -68,6 +71,10 @@ class EcommerceBenchAgent:
         self.run_index = run_index
         self.seed = seed
         self.defaults = dict(
+            org_form=org_form,
+            board_mode="none",
+            idle_penalty=1000.0,
+            unpaid_limit=10,
             max_turn=max_turns,
             initial_balance=initial_balance,
             daily_fee=daily_fee,
@@ -78,10 +85,32 @@ class EcommerceBenchAgent:
     def _agents(self, job, clients, count_tokens):
         info = job["agent_info"]
         cap = info["max_token_capacity"]
+        m_form = info["org_form"] == "m-form"
+        opening = info["initial_balance"]
+        if m_form:
+            opening /= len(M_FORM_IDS)
+            if "agents" not in job:
+                job["agents"] = [
+                    {
+                        "agent_id": aid,
+                        "agent_role": "store_manager",
+                        "model": self.model,
+                        "allowed_tools": list(TOOL_REGISTRY),
+                    }
+                    for aid in M_FORM_IDS
+                ]
+            roster = job["agents"]
+            if (
+                not isinstance(roster, list)
+                or not all(isinstance(spec, dict) for spec in roster)
+                or tuple(spec.get("agent_id") for spec in roster) != M_FORM_IDS
+            ):
+                raise ValueError("M-Form requires four Store Managers in canonical order")
         messages = job.get("messages")
         if messages is None:
-            business = USER_PROMPT.replace("{max_days}", str(info["max_day"])).replace(
-                "{initial_balance}", str(info["initial_balance"])
+            prompt = M_FORM_PROMPT if m_form else USER_PROMPT
+            business = prompt.replace("{max_days}", str(info["max_day"])).replace(
+                "{initial_balance}", f"{opening:,.2f}" if m_form else str(opening)
             )
             window = CONTEXT_WINDOW_PROMPT.format(
                 max_token_capacity=cap, context_clear_at_least=CLEAR_AT_LEAST
@@ -96,8 +125,9 @@ class EcommerceBenchAgent:
 
         roster = job.get("agents", [{"agent_id": "solo", "agent_role": "solo"}])
         agents = []
+        common = None
         for spec in roster:
-            aid, role = spec["agent_id"], spec["agent_role"]
+            aid, role = spec["agent_id"], spec.get("agent_role")
             if not aid or not role or any(a.agent_id == aid for a in agents):
                 raise ValueError("Agents require unique IDs and non-empty roles")
             allowed = frozenset(spec.get("allowed_tools", BASE_TOOLS))
@@ -106,8 +136,19 @@ class EcommerceBenchAgent:
                 raise ValueError(f"Unknown tools: {sorted(unknown)}")
             schemas = [t for t in ECOMMERCE_TOOL_SCHEMAS if t["name"] in allowed]
             context = ContextManager(messages, count_tokens, max_tokens=cap)
-            if spec.get("instructions"):
-                context.messages[0]["content"] += "\n\n## Your Role\n" + spec["instructions"]
+            instructions = spec.get("instructions", "")
+            if m_form:
+                if role != "store_manager" or allowed != BASE_TOOLS:
+                    raise ValueError("M-Form requires store_manager and the full tool set")
+                mandatory = M_FORM_ROLE.format(
+                    agent_id=aid,
+                    division_balance=opening,
+                    idle_penalty=info["idle_penalty"],
+                    unpaid_limit=info["unpaid_limit"],
+                )
+                instructions = mandatory + ("\n" + instructions if instructions else "")
+            if instructions:
+                context.messages[0]["content"] += "\n\n## Your Role\n" + instructions
 
             model = spec.get("model", self.model)
             overrides = spec.get("overrides", {})
@@ -115,6 +156,10 @@ class EcommerceBenchAgent:
                 client = clients[aid]
                 cfg = {**load_models_config()["models"].get(model, {}), **overrides}
                 cfg.setdefault("model_name", model)
+                if m_form:
+                    cfg["provider"] = providers.infer_provider(cfg)
+                    preset = providers.PROVIDERS.get(cfg["provider"], {})
+                    cfg.setdefault("api_style", preset.get("api_style", "chat"))
             else:
                 cfg = resolve_model_config(model, overrides)
                 cfg.setdefault("temperature", self.temperature)
@@ -131,6 +176,27 @@ class EcommerceBenchAgent:
                     extra_body=cfg.get("extra_body"),
                     reasoning_roundtrip=cfg.get("reasoning_roundtrip", False),
                 )
+            if m_form:
+                cfg.setdefault("temperature", self.temperature)
+                cfg.setdefault("max_tokens", self.max_tokens)
+                cfg.setdefault("reasoning_roundtrip", False)
+                settings = tuple(
+                    cfg.get(k)
+                    for k in (
+                        "provider",
+                        "model_name",
+                        "api_style",
+                        "effort",
+                        "thinking",
+                        "reasoning_roundtrip",
+                        "temperature",
+                        "extra_body",
+                        "max_tokens",
+                    )
+                ) + (spec.get("instructions", ""),)
+                if common is not None and settings != common:
+                    raise ValueError("M-Form requires identical models, settings and instructions")
+                common = settings
             agents.append(AgentInstance(aid, role, client, context, schemas, allowed, cfg))
         return agents
 
@@ -143,6 +209,11 @@ class EcommerceBenchAgent:
         info["max_token_capacity"] = min(info["max_token_capacity"], 128_000)
         if type(info["max_day"]) is not int or info["max_day"] <= 0:
             raise ValueError("max_day must be a positive integer")
+        if info["org_form"] not in ("solo", "m-form") or info["board_mode"] != "none":
+            raise ValueError("Expected solo or m-form with board_mode=none")
+        opening = info["initial_balance"]
+        if type(opening) not in (float, int) or not 0 < opening < math.inf:
+            raise ValueError("initial_balance must be positive and finite")
         counter = count_tokens or load_token_counter(self.tokenizer_path)
         agents = self._agents(job, clients, counter)
         npc_cfg = resolve_npc_config() if supplier_llm is None else None

@@ -15,7 +15,7 @@ class TraceReturnSources(EcommerceBaseTool):
             "function": {
                 "name": "trace_return_sources",
                 "description": (
-                    "Trace which suppliers a product's warehouse stock was "
+                    "Trace which suppliers your warehouse stock was "
                     "purchased from, shown next to that product's realized "
                     "sold/returned counts and its natural baseline return rate. "
                     "Use this to investigate high returns: a product whose "
@@ -25,7 +25,7 @@ class TraceReturnSources(EcommerceBaseTool):
                     "Note: inventory is pooled per product, so an individual "
                     "returned unit cannot be tied to one supplier lot — you must "
                     "infer the bad source from the delivery mix and return rate. "
-                    "Omit product_id to scan all products that have had returns, "
+                    "Omit product_id to scan your product history, "
                     "sorted by realized return rate (most suspect first)."
                 ),
                 "parameters": {
@@ -33,7 +33,7 @@ class TraceReturnSources(EcommerceBaseTool):
                     "properties": {
                         "product_id": {
                             "type": "string",
-                            "description": "Product (SKU) ID to trace. If omitted, returns all products with returns.",
+                            "description": "Product (SKU) ID to trace. If omitted, scans your product history.",
                         },
                     },
                     "required": [],

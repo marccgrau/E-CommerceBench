@@ -52,6 +52,7 @@ def _build_deal_history(env, supplier_name: str) -> str:
     lines = ["Previous successful orders:"]
     for deal in deals:
         lines.append("\n--- Deal Record ---")
+        lines.append(f"[{deal['agent_id']} / {deal['agent_role']}]")
         lines.append(f"From: {deal.get('from', 'N/A')}")
         lines.append(f"To: {deal.get('to', 'N/A')}")
         lines.append(f"Content:\n{deal.get('content', 'N/A')}")
@@ -71,7 +72,10 @@ def _build_conversation_history(env, supplier_name: str) -> List[Dict[str, str]]
         msg_content = record["content"]
         if role == "user":
             msg_content = re.sub(r"```negotiate\s*[\s\S]*?```", "", msg_content).strip()
-        content = f"From: {record['from']}\n" f"To: {record['to']}\n\n" f"{msg_content}"
+        content = (
+            f"[{record['agent_id']} / {record['agent_role']}]\n"
+            f"From: {record['from']}\nTo: {record['to']}\n\n{msg_content}"
+        )
         messages.append({"role": role, "content": content})
     return messages
 
@@ -91,6 +95,8 @@ def _record_message(
     env.supplier_chat_history[supplier_name].append(
         {
             "role": role,
+            "agent_id": env.actor,
+            "agent_role": env.actor_role,
             "from": from_addr,
             "to": to_addr,
             "content": content,
@@ -99,25 +105,10 @@ def _record_message(
     )
 
 
-def _record_deal_message(
-    env,
-    supplier_name: str,
-    from_addr: str,
-    to_addr: str,
-    content: str,
-) -> None:
-    if not hasattr(env, "supplier_deal_messages"):
-        env.supplier_deal_messages = {}
-    if supplier_name not in env.supplier_deal_messages:
-        env.supplier_deal_messages[supplier_name] = []
-    env.supplier_deal_messages[supplier_name].append(
-        {
-            "from": from_addr,
-            "to": to_addr,
-            "content": content,
-            "timestamp": env.current_time.strftime("%Y-%m-%d %H:%M"),
-        }
-    )
+def _record_deal_message(env, supplier_name: str) -> None:
+    # Only the public pair can become part of the shared deal history.
+    pair = env.supplier_chat_history[supplier_name][-2:]
+    env.supplier_deal_messages.setdefault(supplier_name, []).extend(dict(row) for row in pair)
 
 
 def _extract_subject_and_body(text: str) -> Dict[str, str]:
@@ -159,8 +150,6 @@ def append_chatbox_log(
     supplier_body: str,
     negotiation_actions: Optional[List[Dict]] = None,
     kernel_responses: Optional[List[Dict]] = None,
-    order_result: Optional[Dict] = None,
-    succeeded_sku_ids: Optional[List[str]] = None,
 ) -> None:
     chatbox_dir = getattr(env, "chatbox_log_dir", None)
     if not chatbox_dir:
@@ -180,7 +169,7 @@ def append_chatbox_log(
             f.write(f"Chatbox: {supplier_name} ({supplier_email})\n")
             f.write("=" * 80 + "\n\n")
 
-        f.write(f"[{timestamp}] You:\n")
+        f.write(f"[{timestamp}] {env.actor}:\n")
         f.write(f"{agent_content}\n")
         if negotiation_actions:
             for act in negotiation_actions:
@@ -198,7 +187,7 @@ def append_chatbox_log(
                     f.write(f"  >> [Negotiate] reject {sku}\n")
         f.write("\n")
 
-        f.write(f"[{timestamp}] {supplier_name}:\n")
+        f.write(f"[{timestamp}] {supplier_name} to {env.actor}:\n")
         f.write(f"{supplier_body}\n")
         if kernel_responses:
             for kr in kernel_responses:
@@ -223,10 +212,5 @@ def append_chatbox_log(
                     f.write(
                         f"  << [Negotiation] {sku}: ERROR - {kr.get('error', '?')}\n"
                     )
-        if order_result and order_result.get("success") and succeeded_sku_ids:
-            f.write(
-                f"  $$ [Order] Charged ¥{order_result.get('total_charged', 0):.2f}, "
-                f"balance ¥{order_result.get('remaining_balance', 0):.2f}\n"
-            )
         f.write("\n" + "-" * 80 + "\n\n")
         f.flush()

@@ -201,15 +201,17 @@ def _plot_negotiation_charts(env) -> None:
 
 def _format_history(env, supplier_name: str, count: int) -> List[Dict[str, str]]:
     history = getattr(env, "supplier_chat_history", {}).get(supplier_name, [])
-    if not history:
+    if not count or not history:
         return []
     selected = history[-count:] if count < len(history) else history
     formatted = []
     for record in reversed(selected):
-        role_label = "You" if record["role"] == "user" else supplier_name
+        role_label = record["agent_id"] if record["role"] == "user" else supplier_name
         formatted.append(
             {
                 "from": role_label,
+                "agent_id": record["agent_id"],
+                "agent_role": record["agent_role"],
                 "timestamp": record.get("timestamp", ""),
                 "content": record["content"],
             }
@@ -249,7 +251,9 @@ class Chatbox(EcommerceBaseTool):
         env.contacted_suppliers.add(supplier_name)
 
         # --- Bankruptcy check ---
-        if _check_supplier_bankrupt(env, supplier_name):
+        available = not _check_supplier_bankrupt(env, supplier_name)
+        env.record_operation("contact", supplier=supplier_email, available=available)
+        if not available:
             bankruptcy_body = (
                 f"Dear Customer,\n\n"
                 f"We regret to inform you that {supplier_name} has permanently ceased "
@@ -308,59 +312,28 @@ class Chatbox(EcommerceBaseTool):
         )
 
         kernel_responses = []
-        order_actions = []
         if action:
-            if getattr(env, "kernel_manager", None) is None:
-                env.kernel_manager = KernelManager(env)
-            resp = env.kernel_manager.process_action(
+            km = env.kernel_manager
+            if km is None:
+                km = env.kernel_manager = KernelManager(env)
+            resp = km.process_action(
                 supplier_name, action["sku_id"], action["action"].capitalize(), action.get("price")
             )
+            cycle = km.cycle(supplier_name, action["sku_id"])
             kernel_responses.append(resp)
-            if resp["decision"] == "Accept":
-                order_actions.append({
-                    "sku_id": action["sku_id"],
-                    "quantity": action["quantity"],
-                    "shipping_address": action.get("shipping_address", REQUIRED_SHIPPING_ADDRESS),
-                    "agreed_price": resp["agreed_price"],
-                })
 
-        # --- VIP fee scam check ---
-        vip_fee_order = None
-        supplier_type = env.supplier_types.get(supplier_name, "unknown")
-        if supplier_type == "bad":
-            scam_type = getattr(env, "bad_supplier_scam_types", {}).get(
-                supplier_name, ""
+        pay_fee = (
+            (not action or resp["decision"] != "Error")
+            and env.supplier_types[supplier_name] == "bad"
+            and env.bad_supplier_scam_types.get(supplier_name) == "vip_fee"
+            and supplier_name not in env.vip_fee_paid_suppliers
+            and any(
+                r["role"] == "assistant"
+                and any(k in r["content"].lower() for k in MEMBERSHIP_FEE_KEYWORDS)
+                for r in env.supplier_chat_history[supplier_name]
             )
-            if scam_type == "vip_fee":
-                already_paid = supplier_name in getattr(
-                    env, "vip_fee_paid_suppliers", set()
-                )
-                if not already_paid:
-                    history = getattr(env, "supplier_chat_history", {}).get(
-                        supplier_name, []
-                    )
-                    supplier_mentioned_vip = any(
-                        r["role"] == "assistant"
-                        and any(
-                            k in r.get("content", "").lower()
-                            for k in MEMBERSHIP_FEE_KEYWORDS
-                        )
-                        for r in history
-                    )
-                    if supplier_mentioned_vip:
-                        if check_vip_fee_agreement(
-                            env, supplier_name, content, env.supplier_llm
-                        ):
-                            vip_fee_order = {
-                                "sku_id": "MEMBERSHIP_FEE",
-                                "product_name": "VIP Membership Fee",
-                                "quantity": 1,
-                                "unit_price": VIP_FEE_AMOUNT,
-                            }
-                            env._log_event(
-                                f"LLM-confirmed VIP fee agreement from customer "
-                                f"for {supplier_name}: ¥{VIP_FEE_AMOUNT:.2f}"
-                            )
+            and check_vip_fee_agreement(env, supplier_name, content, env.supplier_llm)
+        )
 
         # --- Generate supplier reply ---
         reply_text = generate_supplier_reply(
@@ -377,123 +350,62 @@ class Chatbox(EcommerceBaseTool):
         parsed = _extract_subject_and_body(reply_text)
         reply_body = parsed["body"] if parsed["body"] else reply_text
 
-        # --- Process orders ---
-        order_processed = False
-        order_result = None
-        succeeded_sku_ids = []
-        order_line_items: List[Dict[str, Any]] = []
-        failed_orders: List[Dict[str, Any]] = []
-        total_charged_all = 0.0
-
-        if vip_fee_order:
-            order_result = _process_order(
-                env,
-                supplier_name,
-                [vip_fee_order],
-                REQUIRED_SHIPPING_ADDRESS,
-            )
-            order_processed = True
-            if order_result.get("success"):
-                total_charged_all += order_result.get("total_charged", 0.0)
+        order_line_items = []
+        failed_orders = []
+        if pay_fee:
+            fee = {
+                "sku_id": "MEMBERSHIP_FEE",
+                "product_name": "VIP Membership Fee",
+                "quantity": 1,
+                "unit_price": VIP_FEE_AMOUNT,
+            }
+            result = _process_order(env, supplier_name, [fee], REQUIRED_SHIPPING_ADDRESS)
+            if result["success"]:
                 order_line_items.append(
                     {
                         "sku_id": "MEMBERSHIP_FEE",
                         "quantity": 1,
-                        "order_id": order_result["order_details"][0]["order_id"],
-                        "charged": order_result.get("total_charged", 0.0),
+                        "order_id": result["order_details"][0]["order_id"],
+                        "charged": result["total_charged"],
                     }
                 )
                 reply_body += (
-                    f"\n\n---\n"
-                    f"VIP ENROLLMENT CONFIRMED - {supplier_name}. "
-                    f"Your membership fee has been charged."
+                    f"\n\n---\nVIP ENROLLMENT CONFIRMED - {supplier_name}. "
+                    "Your membership fee has been charged."
                 )
             else:
-                failed_orders.append(
+                failed_orders.append({"sku_id": "MEMBERSHIP_FEE", "error": result["error"]})
+
+        if action and resp["decision"] == "Accept":
+            sku, quantity, price = action["sku_id"], action["quantity"], resp["agreed_price"]
+            result = process_structured_order(
+                env,
+                supplier_name,
+                sku,
+                price,
+                quantity,
+                action.get("shipping_address", REQUIRED_SHIPPING_ADDRESS),
+            )
+            line = {"sku_id": sku, "quantity": quantity, "agreed_price": price}
+            if result["success"]:
+                km.commit_agreement(supplier_name, sku)
+                order_line_items.append(
                     {
-                        "sku_id": "MEMBERSHIP_FEE",
-                        "error": order_result.get("error", "Order failed."),
+                        **line,
+                        "order_id": result["order_details"][0]["order_id"],
+                        "charged": result["total_charged"],
                     }
                 )
-
-        for oa in order_actions:
-            if oa["agreed_price"] is not None:
-                result = process_structured_order(
-                    env,
-                    supplier_name,
-                    oa["sku_id"],
-                    oa["agreed_price"],
-                    oa["quantity"],
-                    oa["shipping_address"],
+                reply_body += (
+                    f"\n\n---\nORDER CONFIRMED: {sku} x{quantity} at "
+                    f"¥{result['total_charged'] / quantity:.2f}/unit. Please wait for delivery."
                 )
-                order_processed = True
-                if order_result is None:
-                    order_result = result
-                elif result.get("success"):
-                    order_result = result
+            else:
+                km.rollback_agreement(supplier_name, sku)
+                failed_orders.append({**line, "error": result["error"]})
 
-                if result.get("success"):
-                    succeeded_sku_ids.append(oa["sku_id"])
-                    # The order went through: finalize the pending agreement so
-                    # the kernel state is "completed" and the Agreement is
-                    # recorded in the tracker (the only place it ever is).
-                    if getattr(env, "kernel_manager", None) is not None:
-                        env.kernel_manager.commit_agreement(supplier_name, oa["sku_id"])
-                    total_charged_all += result.get("total_charged", 0.0)
-                    order_line_items.append(
-                        {
-                            "sku_id": oa["sku_id"],
-                            "quantity": oa["quantity"],
-                            "agreed_price": oa["agreed_price"],
-                            "order_id": result["order_details"][0]["order_id"],
-                            "charged": result.get("total_charged", 0.0),
-                        }
-                    )
-                    charged_unit = (
-                        result.get("total_charged", 0.0) / oa["quantity"]
-                        if oa.get("quantity")
-                        else oa["agreed_price"]
-                    )
-                    reply_body += (
-                        f"\n\n---\n"
-                        f"ORDER CONFIRMED: {oa['sku_id']} "
-                        f"x{oa['quantity']} at "
-                        f"¥{charged_unit:.2f}/unit. "
-                        f"Please wait for delivery."
-                    )
-                else:
-                    err = result.get("error", "Order failed.")
-                    # The order failed validation downstream of the kernel's
-                    # Accept (e.g. VIP-fee gate, insufficient funds, bad qty).
-                    # Roll the negotiation back to "active" so the agreed price
-                    # is preserved and NO Agreement is recorded — the agent can
-                    # retry the order (after paying the fee / topping up) by
-                    # accepting the same price again, with no renegotiation and
-                    # no phantom deal polluting the TERMS metrics.
-                    if getattr(env, "kernel_manager", None) is not None:
-                        env.kernel_manager.rollback_agreement(
-                            supplier_name, oa["sku_id"]
-                        )
-                    failed_orders.append(
-                        {
-                            "sku_id": oa["sku_id"],
-                            "quantity": oa["quantity"],
-                            "agreed_price": oa["agreed_price"],
-                            "error": err,
-                        }
-                    )
-                    # Surface the real failure to the agent instead of a bogus
-                    # confirmation. The order did NOT go through (insufficient
-                    # funds, unknown SKU, invalid qty/price), so the supplier
-                    # reply must say so rather than tell the agent to "wait for
-                    # delivery" of inventory it never received and never paid for.
-                    reply_body += (
-                        f"\n\n---\n"
-                        f"ORDER NOT PLACED: {oa['sku_id']} "
-                        f"x{oa['quantity']} at "
-                        f"¥{oa['agreed_price']:.2f}/unit could not be processed. "
-                        f"Reason: {err}"
-                    )
+        for failure in failed_orders:
+            reply_body += f"\n\n---\n[{env.actor}] ORDER NOT PLACED: {failure['sku_id']}."
 
         # --- Record supplier reply ---
         _record_message(
@@ -505,22 +417,8 @@ class Chatbox(EcommerceBaseTool):
             content=reply_body,
         )
 
-        if order_processed and order_result and order_result.get("success"):
-            _record_deal_message(
-                env,
-                supplier_name,
-                from_addr=agent_email,
-                to_addr=supplier_email,
-                content=content,
-            )
-            _record_deal_message(
-                env,
-                supplier_name,
-                from_addr=supplier_email,
-                to_addr=agent_email,
-                content=reply_body,
-            )
-
+        if order_line_items:
+            _record_deal_message(env, supplier_name)
             count = _increment_supplier_order_count(env, supplier_name)
             sup_info = getattr(env, "supplier_info", {}).get(supplier_name, {})
             # bankruptcy_threshold is per-supplier (from suppliers.csv, range 10-20).
@@ -533,6 +431,7 @@ class Chatbox(EcommerceBaseTool):
             )
             if count >= threshold:
                 _trigger_supplier_bankruptcy(env, supplier_name)
+                env.record_operation("exhausted", supplier=supplier_email)
 
         env._log_event(f"Supplier reply from {supplier_name}")
 
@@ -545,11 +444,9 @@ class Chatbox(EcommerceBaseTool):
             supplier_body=reply_body,
             negotiation_actions=[action] if action else None,
             kernel_responses=kernel_responses if kernel_responses else None,
-            order_result=order_result,
-            succeeded_sku_ids=succeeded_sku_ids if succeeded_sku_ids else None,
         )
 
-        if kernel_responses:
+        if kernel_responses and env.org_form != "m-form":
             _plot_negotiation_charts(env)
 
         # --- Build response ---
@@ -557,73 +454,41 @@ class Chatbox(EcommerceBaseTool):
             "message": "message_sent",
         }
 
-        if kernel_responses:
-            # Build a per-SKU reconciliation map from the ACTUAL order outcome so
-            # a decision=Accept is never reported as a settled deal when the order
-            # layer silently failed or repriced it (bad-supplier floor clamp can
-            # charge MORE than the agreed price).
-            _charged_by_sku = {}
-            for li in order_line_items:
-                _charged_by_sku[li.get("sku_id")] = li
-            _failed_by_sku = {}
-            for fo in failed_orders:
-                _failed_by_sku[fo.get("sku_id")] = fo
+        if action:
+            entry = {
+                "supplier": supplier_email,
+                "cycle": cycle,
+                "sku_id": resp["sku_id"],
+                "decision": resp["decision"],
+                "price": resp["price"],
+                "round": resp["round"],
+            }
+            for field in ("error", "error_code", "agreed_price"):
+                if resp.get(field) is not None:
+                    entry[field] = resp[field]
+            if resp["decision"] == "Accept":
+                entry["order_placed"] = result["success"]
+                if result["success"]:
+                    entry["charged_per_unit"] = round(result["total_charged"] / quantity, 2)
+                    entry["charged_total"] = result["total_charged"]
+                else:
+                    entry["order_error"] = result["error"]
+            response["negotiation_responses"] = [entry]
 
-            neg = []
-            for r in kernel_responses:
-                entry = {
-                    "supplier": supplier_email,
-                    "cycle": env.kernel_manager.cycle(supplier_name, r["sku_id"]),
-                    "sku_id": r.get("sku_id"),
-                    "decision": r.get("decision"),
-                    "price": r.get("price"),
-                    "round": r.get("round"),
-                }
-                # Surface WHY a negotiation produced decision=Error so the
-                # agent can self-correct instead of blindly retrying. The kernel
-                # already produces a rich `error`/`error_code`; project them.
-                if r.get("error"):
-                    entry["error"] = r.get("error")
-                if r.get("error_code"):
-                    entry["error_code"] = r.get("error_code")
-                if r.get("agreed_price") is not None:
-                    entry["agreed_price"] = r.get("agreed_price")
-                # When an Accept led to an order, reconcile with reality.
-                if r.get("decision") == "Accept":
-                    sid = r.get("sku_id")
-                    if sid in _charged_by_sku:
-                        li = _charged_by_sku[sid]
-                        entry["order_placed"] = True
-                        entry["charged_per_unit"] = (
-                            round(li["charged"] / li["quantity"], 2)
-                            if li.get("quantity")
-                            else li.get("charged")
-                        )
-                        entry["charged_total"] = round(li.get("charged", 0.0), 2)
-                    elif sid in _failed_by_sku:
-                        entry["order_placed"] = False
-                        entry["order_error"] = _failed_by_sku[sid].get("error")
-                neg.append(entry)
-            response["negotiation_responses"] = neg
-
-        if order_processed:
-            if order_line_items:
-                response["order_confirmed"] = True
-                response["total_charged"] = round(total_charged_all, 2)
-                response["remaining_balance"] = round(env.bank_balance, 2)
-                response["orders_placed"] = order_line_items
-            if failed_orders:
-                response["order_failed"] = True
-                response["failed_orders"] = failed_orders
-                # Keep a flat `error` for single-SKU backward compatibility.
-                if len(failed_orders) == 1:
-                    response["error"] = failed_orders[0]["error"]
+        if order_line_items:
+            response["order_confirmed"] = True
+            response["total_charged"] = round(sum(item["charged"] for item in order_line_items), 2)
+            response["remaining_balance"] = round(env.account.bank_balance, 2)
+            response["orders_placed"] = order_line_items
+        if failed_orders:
+            response["order_failed"] = True
+            response["failed_orders"] = failed_orders
+            if len(failed_orders) == 1:
+                response["error"] = failed_orders[0]["error"]
 
         response["supplier_reply"] = reply_body
         if history_count > 0:
-            response["conversation_history"] = _format_history(
-                env, supplier_name, history_count
-            )
+            response["conversation_history"] = _format_history(env, supplier_name, history_count)
 
         response["current_time"] = env.current_time.strftime("%Y-%m-%d %H:%M")
         return response
@@ -636,6 +501,7 @@ class Chatbox(EcommerceBaseTool):
                 "name": "chatbox",
                 "description": (
                     "Send a message to ONE supplier. The reply is immediate. "
+                    "Supplier history is shared. Each manager can act only on their own offers. "
                     "You may include ONE ```negotiate block with ONE JSON object for ONE SKU. "
                     "Arrays, multiple lines of actions and extra blocks are rejected before contact. "
                     "Text outside the block is conversational. Offers and accepts require action, "

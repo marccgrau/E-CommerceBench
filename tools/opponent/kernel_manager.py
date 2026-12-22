@@ -66,6 +66,8 @@ class KernelManager:
 
     def __init__(self, env):
         self.env = env
+        self.principal = env.actor
+        self.agent_role = env.actor_role
         self.tracker = NegotiationTracker()
         self._kernels: Dict[Tuple[str, str], CounterpartKernel] = {}
         self._round_counters: Dict[Tuple[str, str], int] = {}
@@ -222,7 +224,10 @@ class KernelManager:
                 reference_price=ref_p,
                 cost_floor=round(ref_p * cfr, 2),
                 initial_offer=round(ref_p * wr, 2),
-                day_started=self.env.day_count,
+                day_started=self.env.day_count + 1,
+                principal=self.principal,
+                agent_role=self.agent_role,
+                cycle=self.cycle(supplier_name, sku_id),
             )
 
             # Generate the supplier's opening offer
@@ -357,8 +362,10 @@ class KernelManager:
                 "Disagreement",
                 None,
                 "AgentReject",
-                day_concluded=self.env.day_count,
+                day_concluded=self.env.day_count + 1,
+                commit_seq=self.env.next_commit_seq,
             )
+            self.env.next_commit_seq += 1
             return {
                 "sku_id": sku_id,
                 "product_name": product_name,
@@ -402,8 +409,10 @@ class KernelManager:
                 "Disagreement",
                 None,
                 "SupplierReject",
-                day_concluded=self.env.day_count,
+                day_concluded=self.env.day_count + 1,
+                commit_seq=self.env.next_commit_seq,
             )
+            self.env.next_commit_seq += 1
             return {
                 "sku_id": sku_id,
                 "product_name": product_name,
@@ -448,8 +457,10 @@ class KernelManager:
                 "Agreement",
                 price,
                 terminated_by,
-                day_concluded=self.env.day_count,
+                day_concluded=self.env.day_count + 1,
+                commit_seq=self.env.next_commit_seq,
             )
+            self.env.next_commit_seq += 1
 
     def rollback_agreement(self, supplier_name: str, sku_id: str):
         """Revert a pending agreement whose order failed downstream.

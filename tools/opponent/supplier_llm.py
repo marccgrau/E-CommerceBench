@@ -226,7 +226,7 @@ def generate_supplier_reply(
     messages.extend(conversation_history)
 
     current_message_content = (
-        f"From: {agent_email}\n"
+        f"[{env.actor} / {env.actor_role}]\nFrom: {agent_email}\n"
         f"To: {supplier_email}\n"
         f"Sent: {env.current_time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
         f"{conversational_content}"

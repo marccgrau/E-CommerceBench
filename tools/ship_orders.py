@@ -8,7 +8,7 @@ class ShipOrders(EcommerceBaseTool):
     def invoke(env, **kwargs):
         action = kwargs.get("action", "ship")
         if action == "list":
-            return env.get_pending_shipments()
+            return env.get_pending_shipments(kwargs.get("shipment_ids"))
         shipment_ids = kwargs.get("shipment_ids")
         speed = kwargs.get("speed", "standard")
         return env.ship_orders(shipment_ids=shipment_ids, speed=speed)
@@ -33,7 +33,7 @@ class ShipOrders(EcommerceBaseTool):
                     "- slow: half shipping cost, but more returns\n\n"
                     "IMPORTANT: orders not shipped within the deadline are CANCELLED — "
                     "lost sale plus a reputation hit. Ship promptly.\n\n"
-                    "Use action='list' to see pending shipments and their deadlines."
+                    "Use action='list' to see your pending shipments and their deadlines."
                 ),
                 "parameters": {
                     "type": "object",
@@ -45,7 +45,7 @@ class ShipOrders(EcommerceBaseTool):
                         },
                         "shipment_ids": {
                             "type": "array",
-                            "description": "Optional list of shipment_id integers to ship. If omitted, ALL pending shipments are shipped.",
+                            "description": "Filters both list and ship. Omit to select all your pending shipments. Any unavailable ID rejects the entire request.",
                             "items": {"type": "integer"},
                         },
                         "speed": {

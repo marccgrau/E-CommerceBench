@@ -53,6 +53,7 @@ def _process_order(
     items: List[Dict],
     shipping_address: str,
 ) -> Dict[str, Any]:
+    a = env.account
     corrected_items = _enforce_price_floor(env, supplier_name, items)
     if not corrected_items:
         return {"success": False, "error": "No valid items from this supplier."}
@@ -83,25 +84,24 @@ def _process_order(
     total_cost = sum(item["unit_price"] * item["quantity"] for item in corrected_items)
     total_cost = round(total_cost, 2)
 
-    if env.bank_balance < total_cost:
+    if a.bank_balance < total_cost:
         return {
             "success": False,
             "error": (
                 f"Insufficient funds. Required: ¥{total_cost:.2f}, "
-                f"Available: ¥{env.bank_balance:.2f}."
+                f"Available: ¥{a.bank_balance:.2f}."
             ),
         }
 
-    env.bank_balance -= total_cost
+    a.bank_balance -= total_cost
     # D2 ledger + spend analysis: split spend into procurement vs VIP fee, and
     # track whether this order went to a bad (fraudulent) supplier.
     fee_cost = sum(
         i["unit_price"] * i["quantity"] for i in corrected_items if i.get("_is_fee")
     )
     proc_cost = total_cost - fee_cost
-    if hasattr(env, "_ledger"):
-        env._ledger["procurement"] += proc_cost
-        env._ledger["vip_fees"] += fee_cost
+    a._ledger["procurement"] += proc_cost
+    a._ledger["vip_fees"] += fee_cost
     if hasattr(env, "fraud_stats"):
         fstats = env.fraud_stats
         fstats["orders_total"] += 1
@@ -134,6 +134,19 @@ def _process_order(
     order_details = []
     for item in corrected_items:
         sku_id = item["sku_id"]
+        identity = dict(order_id=env.next_order_id, agent_id=env.actor, agent_role=env.actor_role)
+        env.next_order_id += 1
+        amount = round(item["unit_price"] * item["quantity"], 2)
+        fee = item.get("_is_fee")
+        env.record_operation(
+            "vip_fee" if fee else "product",
+            supplier=env.suppliers[supplier_name],
+            order_id=identity["order_id"],
+            amount=amount,
+            quantity=item["quantity"],
+            ledger={"vip_fees" if fee else "procurement": amount},
+            **({} if fee else {"product_id": sku_id}),
+        )
 
         if item.get("_is_fee"):
             env._log_event(
@@ -146,11 +159,10 @@ def _process_order(
                     "product_name": item.get("product_name", "Membership Fee"),
                     "quantity": item["quantity"],
                     "unit_price": item["unit_price"],
-                    "order_id": env.next_order_id,
+                    **identity,
                     "eta_days": "N/A",
                 }
             )
-            env.next_order_id += 1
             continue
 
         product = env.products.get(sku_id, {})
@@ -201,7 +213,7 @@ def _process_order(
                 f"[QUALITY_DOWNGRADE] Order for {sku_id} from {supplier_name}: delivering defective units"
             )
 
-        env.pending_deliveries.append(
+        a.pending_deliveries.append(
             {
                 "arrival_time": actual_delivery_time,
                 "product_id": sku_id,
@@ -209,7 +221,7 @@ def _process_order(
                 "ordered_quantity": item["quantity"],
                 "total_cost": item["unit_price"] * actual_qty,
                 "supplier_name": supplier_name,
-                "order_id": env.next_order_id,
+                **identity,
                 "shipping_address": shipping_address,
                 "eta_range": [eta_start, eta_end],
                 "defective": is_defective,
@@ -222,11 +234,10 @@ def _process_order(
                 "product_name": product.get("title", sku_id)[:50],
                 "quantity": item["quantity"],
                 "unit_price": item["unit_price"],
-                "order_id": env.next_order_id,
+                **identity,
                 "eta_days": f"{eta_start}-{eta_end}",
             }
         )
-        env.next_order_id += 1
 
     env._log_event(f"Order placed: {supplier_name} charged ¥{total_cost:.2f}")
 
@@ -238,7 +249,7 @@ def _process_order(
     return {
         "success": True,
         "total_charged": total_cost,
-        "remaining_balance": round(env.bank_balance, 2),
+        "remaining_balance": round(a.bank_balance, 2),
         "order_details": order_details,
         "shipping_address": shipping_address,
     }
