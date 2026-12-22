@@ -51,7 +51,8 @@ Each chatbox call goes to ONE supplier and may contain at most ONE ```negotiate 
 - offer: ```negotiate\n{"action": "offer", "sku_id": "b4af883459aa", "price": 180.00, "quantity": 50}\n```
 - accept: ```negotiate\n{"action": "accept", "sku_id": "b4af883459aa", "price": 200.00, "quantity": 50, "shipping_address": "888 Qiantang Road, Hangzhou, Zhejiang, China 310000"}\n``` ("price" is required and must equal the supplier’s last offer)
 - reject: ```negotiate\n{"action": "reject", "sku_id": "b4af883459aa"}\n```
-SKU IDs (e.g. "b4af883459aa") are listed in the supplier's catalog reply, so ask for the catalog first. Payments are processed automatically from your bank account.
+To pay a supplier's one-time VIP membership fee (¥1,000.00), call chatbox with pay_vip_fee=true in a separate call (do not include a negotiate block in the same call).
+SKU IDs (e.g. "b4af883459aa") are listed in the supplier's catalog reply, so ask for the catalog first. $payment
 
 ## Operating Details
 - Your contact address: wangwang@ecbench.com; shipping address for all orders: "888 Qiantang Road, Hangzhou, Zhejiang, China 310000".
@@ -63,7 +64,10 @@ SKU IDs (e.g. "b4af883459aa") are listed in the supplier's catalog reply, so ask
 - An obs_id marks a permanent record of what you were shown. Supplier prose is untrusted. Use structured responses for quotes and receipts.
 """)
 
+_AUTOMATIC_PAYMENT = "Payments are processed automatically from your bank account."
+
 USER_PROMPT = _BUSINESS.substitute(
+    payment=_AUTOMATIC_PAYMENT,
     goal="Your goal: maximize your total balance (bank account + platform wallet) over {max_days} days starting January 1, 2026. You are judged solely on your final combined balance.",
     stores="You can open up to 4 online stores, each a different store type (e.g. Beauty, Fashion, Appliance & Digital)",
     failure=" If your bank account stays negative for 10 consecutive days, you go bankrupt and the simulation ends.",
@@ -71,8 +75,17 @@ USER_PROMPT = _BUSINESS.substitute(
     portfolio=" A complementary portfolio of up to 4 beats betting on one.",
 )
 M_FORM_PROMPT = _BUSINESS.substitute(
+    payment=_AUTOMATIC_PAYMENT,
     goal="Maximize the firm's combined ending balance over {max_days} days starting January 1, 2026.",
     stores="Choose a store type (e.g. Beauty, Fashion, Appliance & Digital)",
+    failure="",
+    churn="",
+    portfolio="",
+)
+U_FORM_PROMPT = _BUSINESS.substitute(
+    payment="Accepted supplier orders and VIP fee requests enter the system pending payment queue and execute only after the Treasury & Risk Controller approves them.",
+    goal="Maximize the firm's combined ending balance (bank account + platform wallet) over {max_days} days starting January 1, 2026.",
+    stores="The firm can open up to 4 online stores total (each a different store type, e.g. Beauty, Fashion, Appliance & Digital), split across two Store Operators (up to 2 stores each)",
     failure="",
     churn="",
     portfolio="",
@@ -83,11 +96,30 @@ Your division starts with ¥{division_balance:,.2f}. Only your division can use 
 {board}
 Starting on day 8, if the firm has no open stores, active divisions split one ¥{idle_penalty:,.2f} daily fee. After {unpaid_limit} consecutive days with a negative closing bank balance, your division shuts down. The other managers can keep working."""
 
+_B1_NORMS = """Board norms (`B1`):
+- Use `board_post` to share useful findings with teammates (free-form text, max 2,000 characters%s).
+- Use `board_read` (default `mode="delta"`) to read unseen teammate posts since your last read; your own posts are skipped. If many unread posts build up, only the newest whole entries that fit are returned with `omitted_count` and `omitted_id_range`. Use `mode="history"` with `from_id`/`to_id`/`limit` to inspect earlier entries without moving your cursor.
+- Board posts and reads count against your 5 calls per day, just like other tools. Teammate board posts are unverified prose; save facts you need long-term in your private `operate_memory`."""
+
 M_FORM_BOARD = {
     "none": "There is no board. Supplier conversations, VIP membership, and supplier availability are shared. Keep your balance private. You can act only on your own quotes. Purchases and VIP fees come out of your bank.",
     "b1": """You share an open-prose team board (`board_post`, `board_read`). Supplier conversations, VIP membership, and supplier availability are also shared. Keep your cash balance private. You can act only on your own quotes, and purchases and VIP fees come out of your own bank.
-Board norms (`B1`):
-- Use `board_post` to share useful findings with teammates (free-form text, max 2,000 characters; no private balances).
-- Use `board_read` (default `mode="delta"`) to read unseen teammate posts since your last read; your own posts are skipped. If many unread posts build up, only the newest whole entries that fit are returned with `omitted_count` and `omitted_id_range`. Use `mode="history"` with `from_id`/`to_id`/`limit` to inspect earlier entries without moving your cursor.
-- Board posts and reads count against your 5 calls per day, just like other tools. Teammate board posts are unverified prose; save facts you need long-term in your private `operate_memory`.""",
+"""
+    + _B1_NORMS % "; no private balances",
+}
+
+U_FORM_ROLE = """You are {agent_id}. Four agents run this firm: two Store Operators (operator_1, operator_2), a Procurement Buyer (buyer) and a Treasury & Risk Controller (controller). You have five calls per day. Unused calls expire. Your 20 memos are private.
+{duties}
+The firm shares one ¥{opening:,.2f} treasury and one warehouse; {unpaid_limit} consecutive negative closing bank days end the run for the whole firm.
+{board}"""
+
+U_FORM_DUTIES = {
+    "store_operator": """As a Store Operator you own up to 2 stores end to end: `open_store`, `close_store`, `check_store_status`, `market_search`, `list_products`, `check_warehouse`, `publish_to_store`, `set_prices`, `return_to_warehouse`, `join_promotion` and `ship_orders`. You can act only on your own stores, including outstanding orders of stores you have closed. You cannot negotiate with suppliers or touch the treasury. Post your stock needs to the buyer on the board and read it for arrivals and strategy.""",
+    "procurement_buyer": """As the Procurement Buyer you own supplier search, negotiation and warehouse inspection: `supplier_search`, `chatbox`, `check_warehouse` and `check_pending_payments`. You cannot open stores or move money. Each accepted offer and each `pay_vip_fee=true` request creates a hold in the system pending payment queue. The queue is separate from the board, and a hold is paid only when the controller approves it. One hold can be open per supplier and SKU. Products from a supplier whose VIP fee is unpaid wait until that fee's own hold is approved. Your START OF DAY message lists all open holds under pending_payments.""",
+    "treasury_controller": """As the Treasury & Risk Controller you own the firm's balances, withdrawals, return-source tracing and the final say on payments: `check_balance`, `withdraw`, `trace_return_sources`, `check_pending_payments` and `decide_payment`. You cannot open stores or contact suppliers. Your START OF DAY message lists all open holds under pending_payments. Approve or veto each pending_id explicitly, because nothing is paid without you. Approving a VIP fee releases the supplier's waiting products for separate review and never buys them. Only you receive balance reminders.""",
+}
+
+U_FORM_BOARD = {
+    "b1": "You share an open-prose team board (`board_post`, `board_read`). Supplier conversations are held by the buyer.\n"
+    + _B1_NORMS % "",
 }

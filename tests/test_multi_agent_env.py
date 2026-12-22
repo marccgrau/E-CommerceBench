@@ -307,7 +307,7 @@ class EpisodeTests(unittest.TestCase):
         )
         result = json.loads(m.dispatch(a, order, 1))
         receipt = result["orders_placed"][0]
-        visible = [result["negotiation_responses"][0]["obs_id"]]
+        visible = [result["negotiation_responses"][0]["obs_id"], receipt["obs_id"]]
         while not m.env.is_done:
             m.end_day()
             briefing = json.loads(m.briefing(["a", "b"], 10).split("\n", 1)[1])
@@ -328,8 +328,8 @@ class EpisodeTests(unittest.TestCase):
         self.assertIsNone(trace["realized_return_rate"])
         self.assertEqual(trace["supplier_sources"][0]["supplier"], delivery["supplier"])
         rows = self.log("observations")
-        self.assertEqual({r["kind"] for r in rows}, set(ROW_FIELDS))
-        self.assertEqual(visible, [f"obs_{i:06d}" for i in range(1, 6)])
+        self.assertEqual({r["kind"] for r in rows}, set(ROW_FIELDS) - {"pending_terms"})
+        self.assertEqual(visible, [f"obs_{i:06d}" for i in range(1, 7)])
         self.assertEqual(visible, [r["obs_id"] for r in rows])
         self.assertNotRegex(
             json.dumps(rows), r"defective|supplier_id|pending_deliveries|fraud_type"

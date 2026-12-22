@@ -35,6 +35,8 @@ class NegotiationRecord:
     agent_role: str = "solo"
     cycle: int = 0
     commit_seq: Optional[int] = None
+    approved_by: Optional[str] = None
+    pending_id: Optional[str] = None
 
 
 class NegotiationTracker:
@@ -104,6 +106,8 @@ class NegotiationTracker:
         day_concluded: Optional[int] = None,
         *,
         commit_seq=None,
+        approved_by=None,
+        pending_id=None,
     ):
         key = (supplier_name, sku_id)
         record = self._records.get(key)
@@ -114,6 +118,8 @@ class NegotiationTracker:
         record.terminated_by = terminated_by
         record.day_concluded = day_concluded
         record.commit_seq = commit_seq
+        record.approved_by = approved_by
+        record.pending_id = pending_id
         # Terminal turn: the accept/reject by whichever party closed it.
         record.rounds += 1
 
@@ -162,6 +168,8 @@ class NegotiationTracker:
             "agent_role": record.agent_role,
             "cycle": record.cycle,
             "commit_seq": record.commit_seq,
+            "approved_by": record.approved_by,
+            "pending_id": record.pending_id,
             "supplier_name": record.supplier_name,
             "sku_id": record.sku_id,
             "supplier_type": record.supplier_type,

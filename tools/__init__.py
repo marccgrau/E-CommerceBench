@@ -26,6 +26,12 @@ from .board_read import BoardRead
 
 BOARD_TOOLS = frozenset({"board_post", "board_read"})
 
+# Likewise, only U-Form offers the payment queue.
+from .check_pending_payments import CheckPendingPayments
+from .decide_payment import DecidePayment
+
+UFORM_PAYMENT_TOOLS = frozenset({"check_pending_payments", "decide_payment"})
+
 ALL_ECOMMERCE_TOOLS = list(TOOL_REGISTRY.values())
 
 ECOMMERCE_TOOL_SCHEMAS = [tool.get_info()["function"] for tool in ALL_ECOMMERCE_TOOLS]

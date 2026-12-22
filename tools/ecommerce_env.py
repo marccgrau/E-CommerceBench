@@ -13,12 +13,53 @@ from datetime import datetime, timedelta, date
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .payment_queue import PaymentQueue
+
 logger = logging.getLogger(__name__)
 
 DATA_DIR = Path(__file__).parent.parent / "data"
 
 
 M_FORM_IDS = ("manager_1", "manager_2", "manager_3", "manager_4")
+U_FORM_ROSTER = (
+    ("operator_1", "store_operator"),
+    ("operator_2", "store_operator"),
+    ("buyer", "procurement_buyer"),
+    ("controller", "treasury_controller"),
+)
+_TEAM_TOOLS = {"operate_memory", "board_post", "board_read"}
+U_FORM_ROLE_TOOLS = {
+    "store_operator": frozenset(
+        {
+            "open_store",
+            "close_store",
+            "check_store_status",
+            "market_search",
+            "list_products",
+            "check_warehouse",
+            "publish_to_store",
+            "set_prices",
+            "return_to_warehouse",
+            "join_promotion",
+            "ship_orders",
+        }
+        | _TEAM_TOOLS
+    ),
+    "procurement_buyer": frozenset(
+        {"supplier_search", "chatbox", "check_warehouse", "check_pending_payments"} | _TEAM_TOOLS
+    ),
+    "treasury_controller": frozenset(
+        {
+            "check_balance",
+            "withdraw",
+            "trace_return_sources",
+            "check_pending_payments",
+            "decide_payment",
+        }
+        | _TEAM_TOOLS
+    ),
+}
+MAX_STORES_PER_OPERATOR = 2
 
 
 class Account:
@@ -150,7 +191,7 @@ class EcommerceEnv:
         *,
         org_form="solo",
     ):
-        if org_form not in ("solo", "m-form"):
+        if org_form not in ("solo", "m-form", "u-form"):
             raise ValueError("Unsupported org_form")
         if type(initial_balance) not in (int, float) or not 0 < initial_balance < math.inf:
             raise ValueError("initial_balance must be positive and finite")
@@ -215,6 +256,7 @@ class EcommerceEnv:
         self.actor = "solo"
         self.supplier_llm = None
         self.board = None  # a BoardStore when the run has a shared board
+        self.payment_queue = PaymentQueue(self) if org_form == "u-form" else None
         self.memos: Dict[str, Dict[str, str]] = {}
         self.chatbox_log_dir: str = ""
         self.vip_fee_paid_suppliers: set = set()
@@ -318,7 +360,19 @@ class EcommerceEnv:
         return self.account_for(self.actor)
 
     def can_manage(self, store):
-        return self.org_form != "m-form" or store.owner == self.actor
+        return self.org_form == "solo" or store.owner == self.actor
+
+    @property
+    def store_limit(self):
+        """Stores one agent may have open at once."""
+        return {"m-form": 1, "u-form": MAX_STORES_PER_OPERATOR}.get(self.org_form, self.max_stores)
+
+    def _hide_treasury(self, result):
+        """In U-Form only the Controller sees the firm's balances."""
+        if self.org_form == "u-form":
+            for name in ("bank_balance", "pending_settlement"):
+                result.pop(name, None)
+        return result
 
     @property
     def kernel_manager(self):
@@ -563,10 +617,10 @@ class EcommerceEnv:
 
     def open_store(self, store_type: str, store_name: str) -> Dict[str, Any]:
         a = self.account
-        if self.org_form == "m-form" and any(
-            s.is_open and self.can_manage(s) for s in self.stores.values()
-        ):
-            return {"success": False, "error": "You already have an open store."}
+        mine = sum(s.is_open and self.can_manage(s) for s in self.stores.values())
+        if self.org_form != "solo" and mine >= self.store_limit:
+            held = "an open store" if self.store_limit == 1 else f"{self.store_limit} open stores"
+            return {"success": False, "error": f"You already have {held}."}
         if sum(s.is_open for s in self.stores.values()) >= self.max_stores:
             return {
                 "success": False,
@@ -588,9 +642,10 @@ class EcommerceEnv:
                 }
 
         if a.bank_balance < self.store_setup_fee:
+            have = "" if self.org_form == "u-form" else f", have ¥{a.bank_balance:.2f}"
             return {
                 "success": False,
-                "error": f"Insufficient funds. Need ¥{self.store_setup_fee}, have ¥{a.bank_balance:.2f}.",
+                "error": f"Insufficient funds. Need ¥{self.store_setup_fee}{have}.",
             }
 
         a.bank_balance -= self.store_setup_fee
@@ -624,7 +679,7 @@ class EcommerceEnv:
 
         allowed_cats = st_info.get("allowed_categories", "").split("|")
 
-        return {
+        result = {
             "success": True,
             "store_id": store_id,
             "store_type": store_type,
@@ -642,6 +697,7 @@ class EcommerceEnv:
             "bank_balance": round(a.bank_balance, 2),
             "allowed_categories": allowed_cats,
         }
+        return self._hide_treasury(result)
 
     def _ops_cost_for_type(self, store_type: str) -> float:
         """A1: per-day human/operations cost for a store of this type. A
@@ -737,7 +793,7 @@ class EcommerceEnv:
             store_id=store_id,
             ledger={"revenue_net": salvage_total} if salvage_total else {},
         )
-        return result
+        return self._hide_treasury(result)
 
     # ================================================================
     # Inventory Management
@@ -1194,7 +1250,7 @@ class EcommerceEnv:
             s for s in a.pending_shipments if s["shipment_id"] not in shipped_ids
         ]
 
-        return {
+        result = {
             "success": True,
             "speed": speed,
             "shipped_count": len(results),
@@ -1204,6 +1260,7 @@ class EcommerceEnv:
             "pending_settlement": round(a.pending_settlement, 2),
             "shipments": results,
         }
+        return self._hide_treasury(result)
 
     # ================================================================
     # Balance & Wallet
@@ -1407,7 +1464,7 @@ class EcommerceEnv:
         stores = [s for s in self.stores.values() if self.can_manage(s)]
         return {
             "open_stores": sum(s.is_open for s in stores),
-            "max_stores": 1 if self.org_form == "m-form" else self.max_stores,
+            "max_stores": self.store_limit,
             "stores": [self._store_summary(s) for s in stores],
         }
 
@@ -1768,7 +1825,7 @@ class EcommerceEnv:
                 (
                     "You may open one store at a time. "
                     if self.org_form == "m-form"
-                    else f"Overview of all store types (you may open up to {self.max_stores} stores). "
+                    else f"Overview of all store types (you may open up to {self.store_limit} stores). "
                 )
                 + "'tier' and 'daily_ops_cost' show the "
                 "daily ops cost per store; each store pays its full ops cost (there "
@@ -2787,6 +2844,8 @@ class EcommerceEnv:
     def _finalize_pipeline(self):
         if self._pipeline_finalized:
             return
+        if self.payment_queue:
+            self.payment_queue.expire_all()
         for a in self.accounts.values():
             if not a.frozen:
                 self._close_pipeline(a)
@@ -3028,6 +3087,8 @@ class EcommerceEnv:
             },
         }
 
+        if self.payment_queue:
+            report["payment_proposals"] = self.payment_queue.export_for_analysis()
         if self.org_form == "m-form":
             contacts, buyers = {}, {}
             for op in self.operations:

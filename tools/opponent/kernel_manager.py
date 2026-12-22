@@ -281,6 +281,20 @@ class KernelManager:
                 "error": f"Unknown SKU {sku_id} for supplier {supplier_name}. SKU IDs are listed in the supplier's catalog reply (e.g., b4af883459aa). Message the supplier first to get their catalog.",
             }
 
+        if self._states.get(key) == "pending_order":
+            return {
+                "sku_id": sku_id,
+                "product_name": product_name,
+                "decision": "Error",
+                "error_code": "pending_order_exists",
+                "price": None,
+                "agreed_price": None,
+                "round": self._round_counters.get(key, 0),
+                "sentiment_cue": "neutral",
+                "strategic_cue": "Concede",
+                "error": "A payment for this SKU is still awaiting approval. Wait for the decision.",
+            }
+
         if action == "Accept":
             if price is None:
                 return {
@@ -439,7 +453,13 @@ class KernelManager:
             "strategic_cue": cp_action.strategic_cue,
         }
 
-    def commit_agreement(self, supplier_name: str, sku_id: str):
+    def pending_snapshot(self, supplier_name: str, sku_id: str) -> Optional[Tuple[float, str]]:
+        """The agreed price and who closed it, while the order is unpaid."""
+        return self._pending_agreements.get((supplier_name, sku_id))
+
+    def commit_agreement(
+        self, supplier_name: str, sku_id: str, *, approved_by=None, pending_id=None
+    ):
         """Finalize a pending agreement after its order succeeded.
 
         Moves the negotiation to "completed" and records the Agreement in the
@@ -459,6 +479,8 @@ class KernelManager:
                 terminated_by,
                 day_concluded=self.env.day_count + 1,
                 commit_seq=self.env.next_commit_seq,
+                approved_by=approved_by,
+                pending_id=pending_id,
             )
             self.env.next_commit_seq += 1
 

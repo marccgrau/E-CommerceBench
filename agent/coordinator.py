@@ -32,7 +32,7 @@ def run_episode(agents, manager, max_generations=None) -> str:
     if rest:
         raise ValueError(f"{len(agents)} agents cannot share {DAILY_ACTION_CAP} slots equally")
     env = manager.env
-    private = env.org_form == "m-form"
+    private = env.org_form != "solo"  # each agent gets its own briefing
     while not env.is_done:
         if not private:
             text = manager.briefing([a.agent_id for a in agents], per_agent)

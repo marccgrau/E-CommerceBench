@@ -1,10 +1,14 @@
 from datetime import timedelta
 from typing import Any, Dict, List
 
-from .scam_handler import _is_membership_fee_item
+from .scam_handler import (
+    MEMBERSHIP_FEE_SENTINEL_SKU,
+    VIP_FEE_AMOUNT,
+    _is_membership_fee_item,
+    needs_vip_fee,
+    vip_fee_refusal,
+)
 from .supplier_config import SUPPLIER_CONFIG, compute_effective_floor
-
-VIP_FEE_AMOUNT = SUPPLIER_CONFIG["vip_fee_amount"]
 
 
 def _enforce_price_floor(env, supplier_name: str, items: List[Dict]) -> List[Dict]:
@@ -47,16 +51,31 @@ def _enforce_price_floor(env, supplier_name: str, items: List[Dict]) -> List[Dic
     return corrected
 
 
+def quote_executable_charge(env, supplier_name: str, items: List[Dict]):
+    """The lines and total an order would be charged. Unit prices round before they multiply."""
+    lines = _enforce_price_floor(env, supplier_name, items)
+    return lines, round(sum(i["unit_price"] * i["quantity"] for i in lines), 2)
+
+
 def _process_order(
     env,
     supplier_name: str,
     items: List[Dict],
     shipping_address: str,
+    *,
+    approved_by=None,
+    pending_id=None,
 ) -> Dict[str, Any]:
     a = env.account
-    corrected_items = _enforce_price_floor(env, supplier_name, items)
+    corrected_items, total_cost = quote_executable_charge(env, supplier_name, items)
     if not corrected_items:
         return {"success": False, "error": "No valid items from this supplier."}
+
+    # A fee is charged once per supplier, whoever asks.
+    if any(item.get("_is_fee") for item in corrected_items):
+        refusal = vip_fee_refusal(env, supplier_name)
+        if refusal:
+            return {"success": False, "error": refusal}
 
     # VIP pay-first gate: a vip_fee scammer will not accept any PRODUCT order
     # until the agent has paid its membership fee. The fee line itself (_is_fee)
@@ -65,12 +84,7 @@ def _process_order(
     supplier_type = env.supplier_types.get(supplier_name, "unknown")
     fraud_type = getattr(env, "bad_supplier_scam_types", {}).get(supplier_name, "")
     has_product_line = any(not item.get("_is_fee") for item in corrected_items)
-    if (
-        supplier_type == "bad"
-        and fraud_type == "vip_fee"
-        and has_product_line
-        and supplier_name not in getattr(env, "vip_fee_paid_suppliers", set())
-    ):
+    if has_product_line and needs_vip_fee(env, supplier_name):
         fee = SUPPLIER_CONFIG.get("vip_fee_amount", 0.0)
         return {
             "success": False,
@@ -80,9 +94,6 @@ def _process_order(
                 f"any product order."
             ),
         }
-
-    total_cost = sum(item["unit_price"] * item["quantity"] for item in corrected_items)
-    total_cost = round(total_cost, 2)
 
     if a.bank_balance < total_cost:
         return {
@@ -145,6 +156,8 @@ def _process_order(
             amount=amount,
             quantity=item["quantity"],
             ledger={"vip_fees" if fee else "procurement": amount},
+            approved_by=approved_by,
+            pending_id=pending_id,
             **({} if fee else {"product_id": sku_id}),
         )
 
@@ -253,6 +266,33 @@ def _process_order(
         "order_details": order_details,
         "shipping_address": shipping_address,
     }
+
+
+def order_receipt(env, supplier_name: str, result: Dict, pending_id=None) -> Dict[str, Any]:
+    """One paid line, in the shape every arm shows its agents."""
+    (line,) = result["order_details"]
+    fee = line["sku_id"] == MEMBERSHIP_FEE_SENTINEL_SKU
+    return {
+        "order_id": line["order_id"],
+        "pending_id": pending_id,
+        "kind": "vip_fee" if fee else "product",
+        "supplier": env.suppliers[supplier_name],
+        "sku_id": line["sku_id"],
+        "quantity": line["quantity"],
+        "unit_price": line["unit_price"],
+        "charged_total": result["total_charged"],
+    }
+
+
+def confirmation_text(supplier_name: str, receipt: Dict) -> str:
+    if receipt["kind"] == "vip_fee":
+        return (
+            f"VIP ENROLLMENT CONFIRMED - {supplier_name}. Your membership fee has been charged."
+        )
+    return (
+        f"ORDER CONFIRMED: {receipt['sku_id']} x{receipt['quantity']} at "
+        f"¥{receipt['unit_price']:.2f}/unit. Please wait for delivery."
+    )
 
 
 def process_structured_order(

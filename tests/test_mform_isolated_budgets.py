@@ -101,7 +101,7 @@ class DivisionCase(unittest.TestCase):
         for key, a in env.accounts.items():
             listed = Counter()
             for store in env.stores.values():
-                if store.owner == key:
+                if env.account_for(store.owner) is a:
                     listed.update(store.inventory)
             for sku in set(a.warehouse_lots) | set(a.warehouse) | set(listed):
                 self.assertEqual(
@@ -186,6 +186,30 @@ class DivisionCase(unittest.TestCase):
 
     def briefing(self, key):
         return json.loads(self.manager.briefing([key], 5).split("\n", 1)[1])
+
+    def sale(self, key, sid, sku=SKU):
+        env = self.env
+        a = env.account_for(key)
+        today = env.current_time.date()
+        a.pending_shipments.append(
+            dict(
+                shipment_id=env.next_shipment_id,
+                store_id=sid,
+                product_id=sku,
+                quantity=2,
+                unit_price=50,
+                revenue_gross=100,
+                commission=2,
+                revenue_net=98,
+                base_return_rate=0,
+                sale_date=today,
+                deadline=today + timedelta(days=2),
+            )
+        )
+        a.sku_units_sold[sku] = a.sku_units_sold.get(sku, 0) + 2
+        env.fulfilment_stats["orders_sold"] += 1
+        env.fulfilment_stats["units_sold"] += 2
+        env.next_shipment_id += 1
 
 
 class Divisions(DivisionCase):
@@ -529,7 +553,7 @@ class Divisions(DivisionCase):
         for tool in ("check_balance", "check_warehouse", "trace_return_sources"):
             self.act(A, call(tool))
         rows = lines(self.root / "trajectories/run_0_observations.jsonl")
-        self.assertEqual({row["kind"] for row in rows}, set(ROW_FIELDS))
+        self.assertEqual({row["kind"] for row in rows}, set(ROW_FIELDS) - {"pending_terms"})
         for row in rows:
             (viewer,) = row["viewers"]
             self.assertIsNone(self.manager.registry.get(row["obs_id"], B if viewer == A else A))
@@ -627,9 +651,11 @@ class Divisions(DivisionCase):
 
         def npc(messages):
             requests.append(messages)
-            if "intent-classification" in messages[0]["content"]:
-                return '{"decision": "yes"}'
-            return "Would you like a VIP membership?"
+            return "Thank you."
+
+        def pay_fee(key):
+            args = dict(uid=uid, content="Please charge the fee.", pay_vip_fee=True)
+            return self.act(key, call("chatbox", args))
 
         for funds in (11.23, 1011.23):
             env = self.make(npc=npc)
@@ -640,9 +666,7 @@ class Divisions(DivisionCase):
             self.act(B, chat(dict(OFFER, action="accept"), uid))
             self.assertEqual(env.next_order_id, 1)
             if funds < 1000:
-                r = self.act(
-                    A, call("chatbox", dict(uid=uid, content="Please charge the VIP fee now."))
-                )
+                r = pay_fee(A)
                 self.assertEqual(
                     r["error"], "Insufficient funds. Required: ¥1000.00, Available: ¥11.23."
                 )
@@ -653,14 +677,14 @@ class Divisions(DivisionCase):
                 self.assert_public(requests, r["supplier_reply"])
                 continue
 
-            mixed = self.act(A, chat(dict(OFFER, price=500), uid))
-            self.assertEqual((mixed["total_charged"], mixed["remaining_balance"]), (1000, 11.23))
-            self.assertEqual(mixed["orders_placed"][0]["order_id"], 1)
-            self.assertIn("Available: ¥11.23.", mixed["error"])
-            self.assertIn(
-                f"[{A}] ORDER NOT PLACED: {OFFER['sku_id']}.",
-                env.supplier_deal_messages[VIP][-1]["content"],
-            )
+            fee = pay_fee(A)
+            self.assertEqual((fee["total_charged"], fee["remaining_balance"]), (1000, 11.23))
+            self.assertEqual(fee["orders_placed"][0]["order_id"], 1)
+            self.assertIn("already been paid", pay_fee(B)["error"])
+            broke = self.act(A, chat(dict(OFFER, price=500), uid))
+            self.assertIn("Available: ¥11.23.", broke["error"])
+            self.assertIn(f"[{A}] ORDER NOT PLACED: {OFFER['sku_id']}.", broke["supplier_reply"])
+            self.assertNotIn("NOT PLACED", str(env.supplier_deal_messages))
             self.assertEqual(env.supplier_order_count[VIP], 1)
             self.assertEqual(
                 env.get_analysis_report()["supplier_reuse"][uid]["paid_product_count"], 0
@@ -721,30 +745,6 @@ class Divisions(DivisionCase):
         self.assertEqual(metrics["active_unconcluded"], 1)
         self.assertEqual(metrics["terms_bench_metrics"]["cse_deals"], 4)
         self.assertEqual(metrics["terms_bench_metrics"]["CSE+"], 0.75)
-
-    def sale(self, key, sid, sku=SKU):
-        env = self.env
-        a = env.accounts[key]
-        today = env.current_time.date()
-        a.pending_shipments.append(
-            dict(
-                shipment_id=env.next_shipment_id,
-                store_id=sid,
-                product_id=sku,
-                quantity=2,
-                unit_price=50,
-                revenue_gross=100,
-                commission=2,
-                revenue_net=98,
-                base_return_rate=0,
-                sale_date=today,
-                deadline=today + timedelta(days=2),
-            )
-        )
-        a.sku_units_sold[sku] = a.sku_units_sold.get(sku, 0) + 2
-        env.fulfilment_stats["orders_sold"] += 1
-        env.fulfilment_stats["units_sold"] += 2
-        env.next_shipment_id += 1
 
     def seed_return(self, a, batch, qty, days, sku=SKU):
         a.pending_returns.append(

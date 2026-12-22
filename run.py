@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agent.ecommerce_agent import EcommerceBenchAgent, session_dir
+from agent.ecommerce_agent import ORG_FORMS, EcommerceBenchAgent, session_dir
 from board import BOARD_MODES
 
 
@@ -113,9 +113,12 @@ def main():
     parser.add_argument(
         "--max-turns", type=int, help="Max replies across all agents (default unlimited)"
     )
-    parser.add_argument("--org-form", choices=("solo", "m-form"), default="solo")
+    parser.add_argument("--org-form", choices=ORG_FORMS, default="solo")
     parser.add_argument(
-        "--board-mode", choices=BOARD_MODES, default="none", help="Shared team board (M-Form only)"
+        "--board-mode",
+        choices=BOARD_MODES,
+        default="none",
+        help="Shared team board (teams only, required for U-Form)",
     )
     parser.add_argument("--max-days", type=int, default=365, help="Max simulation days")
     parser.add_argument(
