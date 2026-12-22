@@ -4,7 +4,7 @@ Sequential, code-grounded implementation specifications for GitHub Issues [`#2`�
 
 ## Dependency DAG & Specification Index
 
-Execute strictly in dependency order (`#2 → #3 → #4 → #5 → #6 → #7 → #8`):
+Execute strictly in dependency order (`#2 → #3 → #4 → #5 → #6 → #7 → #8 → #17`):
 
 | # | GitHub Issue | Spec | Blocked by | Key frozen modules & contracts |
 |---|---|---|---|---|
@@ -15,6 +15,7 @@ Execute strictly in dependency order (`#2 → #3 → #4 → #5 → #6 → #7 →
 | 6 | [#6](https://github.com/marccgrau/E-CommerceBench/issues/6) | [06-typed-schema-board-b2.md](06-typed-schema-board-b2.md) | `#5` | `board/schema.py` (closed 5-type schema: `fact`, `fail`, Operator-only `restock_request`, `order_proposal`, enum-only `decision`; frozen `FIELD_TO_SOURCE` contract shared verbatim with `B3`), `M-Form × B2`, `U-Form × B2` (`tests/test_typed_schema_board_b2.py`) |
 | 7 | [#7](https://github.com/marccgrau/E-CommerceBench/issues/7) | [07-write-gated-board-b3.md](07-write-gated-board-b3.md) | `#6` | `board/gate.py` (`verify_b3_provenance`, `stash_rejected_draft`), protected `"latest_rejected_draft"` private-memory slot with 20/20 oldest-manual eviction & title-collision protection, `M-Form × B3`, `U-Form × B3` (`tests/test_write_gated_board_b3.py`) |
 | 8 | [#8](https://github.com/marccgrau/E-CommerceBench/issues/8) | [08-eval-and-stage0-smoke.md](08-eval-and-stage0-smoke.md) | `#7` | `evaluation/metrics.py` (frozen multi-axis formulas, offline `B2`/`B3` diagnostic rubric, `R2-A3` `B3 − B2` decision rule, `R2-A4` Stage 3 selector), `evaluation/stage0_smoke.py`, `evaluation/run_matrix.py`, upgraded `plot_daily_balance.py` / `compare_runs.py` / `extract_chatbox.py`, `run.sh` `22000` cap (`tests/test_eval_and_stage0.py`) |
+| 17 | [#17](https://github.com/marccgrau/E-CommerceBench/issues/17) | [17-finish-day.md](17-finish-day.md) | `#8` | `tools/finish_day.py`: ends only the caller's day, uncharged, in every role; `finished_days`; runs with and without it cannot be compared (`tests/test_multi_agent_env.py`, `tests/test_eval_and_stage0.py`) |
 
 ## Execution Gate
 
