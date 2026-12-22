@@ -80,5 +80,14 @@ M_FORM_PROMPT = _BUSINESS.substitute(
 
 M_FORM_ROLE = """You are {agent_id}, one of four Store Managers. Run one store at a time, from sourcing through shipping and returns. Only one store of each type can be open across the firm. Closing a store frees its type. You still handle its outstanding orders.
 Your division starts with ¥{division_balance:,.2f}. Only your division can use its bank, wallet, inventory, and 20 private memos. You have five calls per day. Unused calls expire.
-There is no board. Supplier conversations, VIP membership, and supplier availability are shared. Keep your balance private. You can act only on your own quotes. Purchases and VIP fees come out of your bank.
+{board}
 Starting on day 8, if the firm has no open stores, active divisions split one ¥{idle_penalty:,.2f} daily fee. After {unpaid_limit} consecutive days with a negative closing bank balance, your division shuts down. The other managers can keep working."""
+
+M_FORM_BOARD = {
+    "none": "There is no board. Supplier conversations, VIP membership, and supplier availability are shared. Keep your balance private. You can act only on your own quotes. Purchases and VIP fees come out of your bank.",
+    "b1": """You share an open-prose team board (`board_post`, `board_read`). Supplier conversations, VIP membership, and supplier availability are also shared. Keep your cash balance private. You can act only on your own quotes, and purchases and VIP fees come out of your own bank.
+Board norms (`B1`):
+- Use `board_post` to share useful findings with teammates (free-form text, max 2,000 characters; no private balances).
+- Use `board_read` (default `mode="delta"`) to read unseen teammate posts since your last read; your own posts are skipped. If many unread posts build up, only the newest whole entries that fit are returned with `omitted_count` and `omitted_id_range`. Use `mode="history"` with `from_id`/`to_id`/`limit` to inspect earlier entries without moving your cursor.
+- Board posts and reads count against your 5 calls per day, just like other tools. Teammate board posts are unverified prose; save facts you need long-term in your private `operate_memory`.""",
+}

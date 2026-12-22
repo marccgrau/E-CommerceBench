@@ -448,6 +448,7 @@ python run.py --model gemini-3.5-flash --max-days 2 --seed 7          # smoke te
 python run.py --model gemini-3.5-flash                               # full 365-day episode
 python run.py --model gemini-3.5-flash --runs 5                      # 5 parallel episodes
 python run.py --model claude-opus-4-8 --org-form m-form --seed 7 --max-days 10
+python run.py --model claude-opus-4-8 --org-form m-form --board-mode b1 --seed 7 --max-days 10
 BENCHMARK_MODEL=gemini-3.5-flash BENCHMARK_MAX_LLM_CALLS=22000 bash run.sh
 ```
 
@@ -472,6 +473,14 @@ can buy the same SKU but must list it in succession. The analysis file records
 store openings and closures in `operations` and separates shared supplier
 contacts from shared purchases in `supplier_reuse`.
 
+`--board-mode b1` adds [M-Form × B1](docs/specs/04-open-prose-board-b1.md), a
+shared append-only board of prose posts up to 2,000 characters. `board_read`
+returns the teammates' posts an agent has not seen yet, or only the newest ones
+that fit in 32,768 characters plus the ID range it left out. A `history` lookup
+reaches those without moving the read cursor. Posts and reads use daily calls.
+`trajectories/run_<i>_board.jsonl` records every post, delivery, omission and
+rejection.
+
 Use [a job file](docs/model_providers.md#multi-agent-jobs) to set roles,
 models and tool access. `--seed` overrides the job seed (default 20260122).
 Run `i` adds `i` to that seed. `--max-turns` optionally limits replies across
@@ -485,7 +494,7 @@ for each session. Balance files distinguish daily `close` from `post_freeze` and
 in metadata because insolvency can occur on the last day.
 
 Run the offline tests with
-`python -m unittest tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
+`python -m unittest tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
 
 Analysis of a finished run:
 
@@ -499,7 +508,8 @@ python evaluation/extract_chatbox.py log/<session>/trajectories/run_0_messages.j
 ```
 agent/            turn-based agent loop, LLM client, provider presets, prompts
 context_manager/  token-counted context editing for episodes that overflow
-tools/            the 17 tools the agent acts through
+board/            shared team board: entries, read cursors, audit ledger
+tools/            the 17 base tools the agent acts through, plus two for the board
   opponent/       negotiation: kernel, per-(supplier,SKU) instances, fraud, metrics
 data/             products, suppliers, categories, events, promotions
 evaluation/       plotting and log-analysis scripts

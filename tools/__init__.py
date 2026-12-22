@@ -20,6 +20,12 @@ from .trace_return_sources import TraceReturnSources
 
 BASE_TOOLS = frozenset(TOOL_REGISTRY)
 
+# Registered below BASE_TOOLS, so a run without a board never offers them.
+from .board_post import BoardPost
+from .board_read import BoardRead
+
+BOARD_TOOLS = frozenset({"board_post", "board_read"})
+
 ALL_ECOMMERCE_TOOLS = list(TOOL_REGISTRY.values())
 
 ECOMMERCE_TOOL_SCHEMAS = [tool.get_info()["function"] for tool in ALL_ECOMMERCE_TOOLS]
@@ -27,3 +33,9 @@ ECOMMERCE_TOOL_SCHEMAS = [tool.get_info()["function"] for tool in ALL_ECOMMERCE_
 ecommerce_tool_map = {
     tool.get_info()["function"]["name"]: tool for tool in ALL_ECOMMERCE_TOOLS
 }
+
+
+def tool_schema(name, board_mode):
+    """The one schema an agent is shown and its calls are checked against."""
+    tool = TOOL_REGISTRY[name]
+    return (tool.get_info(board_mode) if tool is BoardPost else tool.get_info())["function"]

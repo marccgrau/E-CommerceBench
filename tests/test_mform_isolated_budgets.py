@@ -30,7 +30,7 @@ from tests.test_multi_agent_env import (
     lines,
     supplier,
 )
-from tools import BASE_TOOLS, CheckBalance
+from tools import BASE_TOOLS, BOARD_TOOLS, CheckBalance
 from tools.ecommerce_env import M_FORM_IDS, EcommerceEnv
 from tools.opponent.chatbox_helpers import REQUIRED_SHIPPING_ADDRESS
 from tools.opponent.negotiation_tracker import NegotiationTracker
@@ -62,7 +62,7 @@ def read_csv(path):
         return list(csv.DictReader(fp))
 
 
-class Divisions(unittest.TestCase):
+class DivisionCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -85,7 +85,7 @@ class Divisions(unittest.TestCase):
                 Script(),
                 ContextManager([SYSTEM], count),
                 [],
-                BASE_TOOLS,
+                BASE_TOOLS | (BOARD_TOOLS if self.manager.env.board else frozenset()),
                 slots_left=5,
             )
             for k in M_FORM_IDS
@@ -187,6 +187,8 @@ class Divisions(unittest.TestCase):
     def briefing(self, key):
         return json.loads(self.manager.briefing([key], 5).split("\n", 1)[1])
 
+
+class Divisions(DivisionCase):
     def test_launch_and_symmetry(self):
         self.assertEqual(EcommerceEnv().accounts["firm"].bank_balance, 100000)
         args = [
@@ -248,7 +250,7 @@ class Divisions(unittest.TestCase):
                 offline(runner, {"agents": roster})
         for change in [
             dict(org_form="u-form"),
-            dict(board_mode="b1"),
+            dict(board_mode="b2"),
             *(dict(initial_balance=x) for x in (False, 0, -1, math.nan, math.inf)),
         ]:
             with self.assertRaises(ValueError):
