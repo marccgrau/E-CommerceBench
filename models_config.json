@@ -18,7 +18,7 @@
     "Fields: provider, model_name, base_url (openai-compatible only), effort",
     "(low | medium | high | xhigh | max, sent as reasoning_effort), extra_body",
     "(vendor-documented body fields, e.g. a family's thinking switch),",
-    "thinking_env, api_style (chat | responses).",
+    "thinking, temperature, reasoning_roundtrip, rates, api_style (chat | responses).",
     "",
     "'npc_tools' is the supplier role-play model. It only renders dialogue; the",
     "kernel decides every price, so a small cheap model is the right choice and",
@@ -44,25 +44,25 @@
     "claude-fable-5": {
       "provider": "anthropic",
       "model_name": "claude-fable-5",
-      "thinking_env": "CLAUDE_THINKING",
+      "thinking": {"type": "adaptive"},
       "effort": "max"
     },
     "claude-opus-4-8": {
       "provider": "anthropic",
       "model_name": "claude-opus-4-8",
-      "thinking_env": "CLAUDE_THINKING",
+      "thinking": {"type": "adaptive"},
       "effort": "max"
     },
     "claude-opus-4-7": {
       "provider": "anthropic",
       "model_name": "claude-opus-4-7",
-      "thinking_env": "CLAUDE_THINKING",
+      "thinking": {"type": "adaptive"},
       "effort": "max"
     },
     "claude-opus-4-6": {
       "provider": "anthropic",
       "model_name": "claude-opus-4-6-20260205",
-      "thinking_env": "CLAUDE_THINKING",
+      "thinking": {"type": "adaptive"},
       "effort": "max"
     },
     "gemini-3.5-flash": {

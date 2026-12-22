@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agent.ecommerce_agent import EcommerceBenchAgent
+from agent.ecommerce_agent import EcommerceBenchAgent, session_dir
 
 
 def fmt_metric(value, spec: str = ".4f", default: str = "N/A") -> str:
@@ -42,11 +42,12 @@ def run_single(args, run_index: int = 0) -> dict:
         tokenizer_path=args.tokenizer_path,
         log_dir=args.log_dir,
         run_index=run_index,
+        seed=args.seed,
     )
 
     if args.job_file:
         with open(args.job_file, "r") as f:
-            job = json.loads(f.readline())
+            job = json.load(f)
     else:
         job = None
 
@@ -58,7 +59,7 @@ def run_single(args, run_index: int = 0) -> dict:
         f'Termination: {result.get("termination_reason")} ({result.get("termination_detail", "N/A")})'
     )
     print(f'Final Day: {reward_meta.get("final_day", "N/A")}')
-    print(f'Final Balance: ${reward_meta.get("final_a", "N/A")}')
+    print(f'Final Balance: ¥{reward_meta.get("final_a", "N/A")}')
     print(f'Reward: {reward_meta.get("final_score", "N/A")}')
 
     neg_metrics = reward_meta.get("negotiation_metrics", {})
@@ -69,7 +70,7 @@ def run_single(args, run_index: int = 0) -> dict:
         print(f"Negotiations: {total_n}, Deals: {total_d}")
         print(f'Avg Rounds to Deal: {neg_metrics.get("avg_rounds_to_deal", "N/A")}')
         print(
-            f'Total Money Saved vs Initial: ${fmt_metric(neg_metrics.get("total_money_saved_vs_initial"), ".2f")}'
+            f'Total Money Saved vs Initial: ¥{fmt_metric(neg_metrics.get("total_money_saved_vs_initial"), ".2f")}'
         )
         by_type = neg_metrics.get("by_supplier_type", {})
         for stype in ("good", "bad"):
@@ -99,13 +100,13 @@ def main():
         "--model",
         type=str,
         required=True,
-        help="Model key from models_config.json (e.g. gpt-5, claude-opus-4-5)",
+        help="Model key from models_config.json (e.g. gpt-5.5, claude-opus-4-8)",
     )
     parser.add_argument(
         "--max-tokens", type=int, default=16384, help="Max tokens per LLM call"
     )
     parser.add_argument(
-        "--max-turns", type=int, default=4000, help="Max agent turns per episode"
+        "--max-turns", type=int, help="Max replies across all agents (default unlimited)"
     )
     parser.add_argument("--max-days", type=int, default=365, help="Max simulation days")
     parser.add_argument(
@@ -118,29 +119,35 @@ def main():
         "--max-token-capacity",
         type=int,
         default=128000,
-        help="Context window token capacity",
+        help="Context capacity, capped at 128000 tokens",
     )
     parser.add_argument(
         "--tokenizer-path",
         type=str,
         default=None,
-        help="HuggingFace tokenizer path (default: model name)",
+        help="HuggingFace tokenizer path (default: bundled tokenizer)",
     )
     parser.add_argument(
         "--log-dir", type=str, default=None, help="Log output directory"
     )
     parser.add_argument(
-        "--job-file", type=str, default=None, help="Pre-built job JSONL file"
+        "--job-file", type=str, default=None, help="Job JSON file"
     )
     parser.add_argument("--runs", type=int, default=1, help="Number of parallel runs")
 
+    parser.add_argument("--seed", type=int, help="Base seed, overriding the job file (run i adds i)")
     args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be positive")
+    if not args.log_dir:
+        args.log_dir = session_dir(args.model)
 
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
 
+    failed = False
     if args.runs > 1:
         with ThreadPoolExecutor(max_workers=args.runs) as executor:
             futures = {
@@ -152,10 +159,12 @@ def main():
                     future.result()
                     print(f"Run {idx}/{args.runs} completed.")
                 except Exception as e:
-                    print(f"Run {idx} failed: {e}")
+                    failed = True
+                    logging.error("Run %s failed: %s", idx, e)
     else:
         run_single(args, 0)
+    return int(failed)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

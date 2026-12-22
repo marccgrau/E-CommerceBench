@@ -6,7 +6,6 @@ class MarketSearch(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(30, reason="market_search")
         return env.market_search(
             store_type=kwargs.get("store_type"), category=kwargs.get("category")
         )

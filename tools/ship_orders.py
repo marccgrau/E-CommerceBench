@@ -6,7 +6,6 @@ class ShipOrders(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(20, reason="ship_orders")
         action = kwargs.get("action", "ship")
         if action == "list":
             return env.get_pending_shipments()

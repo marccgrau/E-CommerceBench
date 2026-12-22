@@ -6,7 +6,6 @@ class CloseStore(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(30, reason="close_store")
         return env.close_store(
             store_id=kwargs["store_id"],
             liquidate=bool(kwargs.get("liquidate", False)),

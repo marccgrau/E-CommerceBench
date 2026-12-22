@@ -11,13 +11,14 @@ from .join_promotion import JoinPromotion
 from .check_balance import CheckBalance
 from .check_warehouse import CheckWarehouse
 from .withdraw import Withdraw
-from .wait_for_next_day import WaitForNextDay
 from .chatbox import Chatbox
 from .operate_memory import OperateMemory
 from .market_search import MarketSearch
 from .supplier_search import SupplierSearch
 from .ship_orders import ShipOrders
 from .trace_return_sources import TraceReturnSources
+
+BASE_TOOLS = frozenset(TOOL_REGISTRY)
 
 ALL_ECOMMERCE_TOOLS = list(TOOL_REGISTRY.values())
 

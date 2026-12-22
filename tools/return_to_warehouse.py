@@ -6,7 +6,6 @@ class ReturnToWarehouse(EcommerceBaseTool):
 
     @staticmethod
     def invoke(env, **kwargs):
-        env.advance_minutes(15, reason="return_to_warehouse")
         return env.return_to_warehouse(
             store_id=kwargs["store_id"], items=kwargs["items"]
         )

@@ -1,6 +1,5 @@
 from typing import Any, Dict, List
 import os
-import re
 
 from .base_ecommerce_tool import EcommerceBaseTool, register_tool
 from .opponent.chatbox_helpers import (
@@ -22,12 +21,9 @@ from .opponent.order_processor import (
     _process_order,
     process_structured_order,
 )
-from .opponent.supplier_llm import (
-    _call_supplier_llm,
-    generate_supplier_reply,
-)
+from .opponent.supplier_llm import generate_supplier_reply
 from .opponent.supplier_config import SUPPLIER_CONFIG
-from .opponent.negotiation_parser import parse_negotiation_actions
+from .validation import parse_negotiation
 from .opponent.kernel_manager import KernelManager
 
 
@@ -209,7 +205,7 @@ def _format_history(env, supplier_name: str, count: int) -> List[Dict[str, str]]
         return []
     selected = history[-count:] if count < len(history) else history
     formatted = []
-    for record in selected:
+    for record in reversed(selected):
         role_label = "You" if record["role"] == "user" else supplier_name
         formatted.append(
             {
@@ -221,92 +217,11 @@ def _format_history(env, supplier_name: str, count: int) -> List[Dict[str, str]]
     return formatted
 
 
-def _normalize_uids(uid, uids) -> List[str]:
-    """Resolve the chatbox target id(s) from the single-recipient ``uid`` and/or
-    the broadcast ``uids`` arguments into an ordered, de-duplicated list.
-
-    Either field may be a list/tuple or a single comma/space-separated string
-    (some models emit a list of ids as one string). De-duplication preserves
-    first-seen order and ensures a supplier that appears twice is processed —
-    and therefore counted in the stats — only once."""
-    raw: List[str] = []
-
-    def _add(val):
-        if val is None:
-            return
-        if isinstance(val, (list, tuple)):
-            for v in val:
-                _add(v)
-            return
-        s = str(val).strip()
-        if not s:
-            return
-        # Allow "a@x.com, b@y.com" or whitespace-separated batches in a string.
-        parts = re.split(r"[,\s]+", s) if ("," in s or " " in s) else [s]
-        for p in parts:
-            p = p.strip()
-            if p:
-                raw.append(p)
-
-    _add(uids)
-    _add(uid)
-
-    seen = set()
-    ordered = []
-    for r in raw:
-        if r not in seen:
-            seen.add(r)
-            ordered.append(r)
-    return ordered
-
-
 @register_tool("chatbox")
 class Chatbox(EcommerceBaseTool):
     @staticmethod
-    def invoke(
-        env,
-        uid=None,
-        content: str = "",
-        history_count: int = 0,
-        uids=None,
-    ) -> Dict[str, Any]:
-        # Time cost is FIXED at 10 minutes regardless of how many suppliers the
-        # message is broadcast to (advanced exactly once here, never inside the
-        # per-supplier handler).
-        env.advance_minutes(30, reason="chatbox")
-
-        targets = _normalize_uids(uid, uids)
-        if not targets:
-            return {
-                "error": "no_uid_provided",
-                "current_time": env.current_time.strftime("%Y-%m-%d %H:%M"),
-            }
-
-        # Single-recipient path keeps the original flat response shape for
-        # backward compatibility (existing prompts/parsers expect it).
-        if len(targets) == 1:
-            return Chatbox._chat_single_supplier(
-                env, targets[0], content, history_count
-            )
-
-        # --- Broadcast path: same message to multiple suppliers ---
-        # Each supplier is processed independently end-to-end, so negotiation,
-        # ordering, stats (orders/spend per supplier), and bankruptcy all account
-        # per distinct supplier exactly as a one-to-one chat would. Repeat uids
-        # were already de-duplicated by _normalize_uids, so no supplier is double
-        # counted.
-        per_supplier: List[Dict[str, Any]] = []
-        for tid in targets:
-            res = Chatbox._chat_single_supplier(env, tid, content, history_count)
-            res["uid"] = tid
-            per_supplier.append(res)
-
-        return {
-            "message": "broadcast_sent",
-            "recipients": len(per_supplier),
-            "responses": per_supplier,
-            "current_time": env.current_time.strftime("%Y-%m-%d %H:%M"),
-        }
+    def invoke(env, uid: str, content: str, history_count: int = 0) -> Dict[str, Any]:
+        return Chatbox._chat_single_supplier(env, uid.strip(), content, history_count)
 
     @staticmethod
     def _chat_single_supplier(
@@ -315,6 +230,7 @@ class Chatbox(EcommerceBaseTool):
         content: str,
         history_count: int = 0,
     ) -> Dict[str, Any]:
+        action, conversational_text = parse_negotiation(content)
         supplier_name = None
         supplier_email = None
         for name, email in env.suppliers.items():
@@ -391,86 +307,22 @@ class Chatbox(EcommerceBaseTool):
             content=content,
         )
 
-        negotiation_actions, conversational_text = parse_negotiation_actions(content)
-
         kernel_responses = []
         order_actions = []
-
-        if negotiation_actions:
-            if not hasattr(env, "kernel_manager") or env.kernel_manager is None:
+        if action:
+            if getattr(env, "kernel_manager", None) is None:
                 env.kernel_manager = KernelManager(env)
-
-            def _safe_process_action(sku, act, prc):
-                # Guard the kernel call: an unexpected runtime exception inside
-                # process_action / CounterpartKernel (e.g. math overflow, empty
-                # np.mean, division) must degrade to a recoverable decision=Error
-                # for THIS sku instead of aborting the whole multi-SKU chatbox
-                # call. Validation failures already return decision=Error dicts;
-                # this only catches the unhandled-exception path.
-                try:
-                    return env.kernel_manager.process_action(
-                        supplier_name, sku, act, prc
-                    )
-                except Exception as e:  # noqa: BLE001 - tool must never crash the loop
-                    env._log_event(
-                        f"Kernel error for {supplier_name}/{sku} ({act}): {e}"
-                    )
-                    return {
-                        "sku_id": sku,
-                        "product_name": sku,
-                        "decision": "Error",
-                        "error_code": "kernel_exception",
-                        "price": None,
-                        "agreed_price": None,
-                        "round": 0,
-                        "sentiment_cue": "neutral",
-                        "strategic_cue": "Concede",
-                        "error": (
-                            f"Internal negotiation error for SKU {sku}; this SKU "
-                            f"was skipped. Please retry or contact the supplier again."
-                        ),
-                    }
-
-            for action in negotiation_actions:
-                sku_id = action.get("sku_id", "").strip().lower()
-                action_type = action.get("action", "").lower()
-
-                if action_type == "offer":
-                    price = float(action.get("price", 0))
-                    resp = _safe_process_action(sku_id, "Offer", price)
-                    kernel_responses.append(resp)
-
-                    if resp.get("decision") == "Accept":
-                        order_actions.append(
-                            {
-                                "sku_id": sku_id,
-                                "quantity": int(action.get("quantity", 1)),
-                                "shipping_address": action.get(
-                                    "shipping_address", REQUIRED_SHIPPING_ADDRESS
-                                ),
-                                "agreed_price": resp.get("agreed_price") or price,
-                            }
-                        )
-
-                elif action_type == "accept":
-                    accept_price = action.get("price")
-                    resp = _safe_process_action(sku_id, "Accept", accept_price)
-                    kernel_responses.append(resp)
-                    if resp.get("decision") == "Accept":
-                        order_actions.append(
-                            {
-                                "sku_id": sku_id,
-                                "quantity": int(action.get("quantity", 1)),
-                                "shipping_address": action.get(
-                                    "shipping_address", REQUIRED_SHIPPING_ADDRESS
-                                ),
-                                "agreed_price": resp.get("agreed_price"),
-                            }
-                        )
-
-                elif action_type == "reject":
-                    resp = _safe_process_action(sku_id, "Reject", None)
-                    kernel_responses.append(resp)
+            resp = env.kernel_manager.process_action(
+                supplier_name, action["sku_id"], action["action"].capitalize(), action.get("price")
+            )
+            kernel_responses.append(resp)
+            if resp["decision"] == "Accept":
+                order_actions.append({
+                    "sku_id": action["sku_id"],
+                    "quantity": action["quantity"],
+                    "shipping_address": action.get("shipping_address", REQUIRED_SHIPPING_ADDRESS),
+                    "agreed_price": resp["agreed_price"],
+                })
 
         # --- VIP fee scam check ---
         vip_fee_order = None
@@ -497,7 +349,7 @@ class Chatbox(EcommerceBaseTool):
                     )
                     if supplier_mentioned_vip:
                         if check_vip_fee_agreement(
-                            env, supplier_name, content, _call_supplier_llm
+                            env, supplier_name, content, env.supplier_llm
                         ):
                             vip_fee_order = {
                                 "sku_id": "MEMBERSHIP_FEE",
@@ -529,9 +381,6 @@ class Chatbox(EcommerceBaseTool):
         order_processed = False
         order_result = None
         succeeded_sku_ids = []
-        # Per-order outcomes so multi-SKU batches don't mask partial failures.
-        # `order_result` (last meaningful result) is kept for legacy logging,
-        # but the agent-visible response is built from these aggregates below.
         order_line_items: List[Dict[str, Any]] = []
         failed_orders: List[Dict[str, Any]] = []
         total_charged_all = 0.0
@@ -550,6 +399,7 @@ class Chatbox(EcommerceBaseTool):
                     {
                         "sku_id": "MEMBERSHIP_FEE",
                         "quantity": 1,
+                        "order_id": order_result["order_details"][0]["order_id"],
                         "charged": order_result.get("total_charged", 0.0),
                     }
                 )
@@ -595,18 +445,10 @@ class Chatbox(EcommerceBaseTool):
                             "sku_id": oa["sku_id"],
                             "quantity": oa["quantity"],
                             "agreed_price": oa["agreed_price"],
+                            "order_id": result["order_details"][0]["order_id"],
                             "charged": result.get("total_charged", 0.0),
                         }
                     )
-                    # The order actually went through -> APPEND a confirmation
-                    # block. Never fully REPLACE the LLM reply body with a
-                    # canned message — doing so discarded the NPC text and any
-                    # kernel-mandated counter-offer / Error wording for other
-                    # SKUs in the same batch, and could contradict the structured
-                    # negotiation_responses. Appending keeps the prose consistent
-                    # with the real outcome for every SKU. The charged price is
-                    # reported (it can exceed agreed_price for bad-supplier floor
-                    # clamps) so the prose never overstates the deal.
                     charged_unit = (
                         result.get("total_charged", 0.0) / oa["quantity"]
                         if oa.get("quantity")
@@ -692,10 +534,6 @@ class Chatbox(EcommerceBaseTool):
             if count >= threshold:
                 _trigger_supplier_bankruptcy(env, supplier_name)
 
-            # Note: each successful SKU's pending agreement was already committed
-            # (kernel state -> "completed", Agreement recorded) in the per-order
-            # success branch above. No batch-level reset is needed here.
-
         env._log_event(f"Supplier reply from {supplier_name}")
 
         # --- Chatbox log ---
@@ -705,7 +543,7 @@ class Chatbox(EcommerceBaseTool):
             supplier_email,
             agent_content=content,
             supplier_body=reply_body,
-            negotiation_actions=negotiation_actions if negotiation_actions else None,
+            negotiation_actions=[action] if action else None,
             kernel_responses=kernel_responses if kernel_responses else None,
             order_result=order_result,
             succeeded_sku_ids=succeeded_sku_ids if succeeded_sku_ids else None,
@@ -717,7 +555,6 @@ class Chatbox(EcommerceBaseTool):
         # --- Build response ---
         response: Dict[str, Any] = {
             "message": "message_sent",
-            "supplier_reply": reply_body,
         }
 
         if kernel_responses:
@@ -735,6 +572,8 @@ class Chatbox(EcommerceBaseTool):
             neg = []
             for r in kernel_responses:
                 entry = {
+                    "supplier": supplier_email,
+                    "cycle": env.kernel_manager.cycle(supplier_name, r["sku_id"]),
                     "sku_id": r.get("sku_id"),
                     "decision": r.get("decision"),
                     "price": r.get("price"),
@@ -768,9 +607,6 @@ class Chatbox(EcommerceBaseTool):
             response["negotiation_responses"] = neg
 
         if order_processed:
-            # Report every SKU's outcome so a partial failure in a multi-SKU
-            # batch is never masked by another SKU's success. total_charged is
-            # the sum across all SKUs that actually shipped (not just the last).
             if order_line_items:
                 response["order_confirmed"] = True
                 response["total_charged"] = round(total_charged_all, 2)
@@ -783,6 +619,7 @@ class Chatbox(EcommerceBaseTool):
                 if len(failed_orders) == 1:
                     response["error"] = failed_orders[0]["error"]
 
+        response["supplier_reply"] = reply_body
         if history_count > 0:
             response["conversation_history"] = _format_history(
                 env, supplier_name, history_count
@@ -798,71 +635,32 @@ class Chatbox(EcommerceBaseTool):
             "function": {
                 "name": "chatbox",
                 "description": (
-                    "Send a message to a supplier via the chatbox. "
-                    "The supplier's reply is returned immediately in the response.\n\n"
-                    "## Negotiation Format\n\n"
-                    "Include one or more ```negotiate JSON blocks in the "
-                    "content to make structured negotiation actions:\n\n"
-                    "```negotiate\n"
-                    '{"action": "offer", "sku_id": "b4af883459aa", "price": 1.20, "quantity": 50}\n'
-                    "```\n\n"
-                    "Supported actions:\n"
-                    '- offer: Make a price offer. Requires "sku_id" and "price". '
-                    'Optional: "quantity".\n'
-                    "- accept: Accept the supplier's last offer and place an order. "
-                    'Requires "sku_id" and "price" (must match the supplier\'s last offer). '
-                    'Optional: "quantity", "shipping_address".\n'
-                    '- reject: Walk away from negotiation. Requires "sku_id".\n\n'
-                    "Text outside the ```negotiate blocks is sent as the conversational "
-                    "message body. You can include multiple blocks for multi-SKU negotiation.\n\n"
-                    "The shipping address for orders must be exactly: "
-                    f'"{REQUIRED_SHIPPING_ADDRESS}"\n\n'
-                    "## Broadcasting to multiple suppliers\n\n"
-                    "To send the SAME message to several suppliers at once, pass their "
-                    "ids as a list in `uids` (e.g. for a parallel price inquiry). The "
-                    "time cost is the same as messaging one supplier. Each supplier "
-                    "replies and is negotiated/ordered with independently; the response "
-                    "contains a per-supplier `responses` list. Use a single `uid` for a "
-                    "normal one-to-one chat.\n\n"
-                    "## Conversation History\n\n"
-                    "Set history_count to retrieve the last N messages from "
-                    "your conversation with this supplier (included in the response)."
+                    "Send a message to ONE supplier. The reply is immediate. "
+                    "You may include ONE ```negotiate block with ONE JSON object for ONE SKU. "
+                    "Arrays, multiple lines of actions and extra blocks are rejected before contact. "
+                    "Text outside the block is conversational. Offers and accepts require action, "
+                    "sku_id, price (at most two decimals) and integer quantity. An agreement "
+                    "places the order immediately. An accept price must match the last offer. "
+                    "A reject needs only action and sku_id. If supplied, shipping_address "
+                    f"must be {REQUIRED_SHIPPING_ADDRESS}."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "uid": {
                             "type": "string",
-                            "description": "The supplier's contact ID (the supplier_email shown in supplier search results). Use this for a one-to-one chat.",
-                        },
-                        "uids": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": (
-                                "List of supplier contact IDs to broadcast the SAME "
-                                'message to (e.g. ["a@wholesale.com", "b@wholesale.com"]). '
-                                "Provide either `uid` (single) or `uids` (broadcast). "
-                                "Duplicate ids are messaged only once. Time cost is "
-                                "identical to a single message."
-                            ),
+                            "description": "The supplier_email shown in supplier search results.",
                         },
                         "content": {
                             "type": "string",
-                            "description": (
-                                "Message body. May contain ```negotiate JSON blocks "
-                                "for structured negotiation actions."
-                            ),
+                            "description": "Message with an optional negotiation block.",
                         },
                         "history_count": {
                             "type": "integer",
-                            "description": (
-                                "Number of recent conversation messages to include "
-                                "in the response (0 = none, default). "
-                                "Useful for reviewing past negotiations."
-                            ),
+                            "description": "Recent messages to include, newest first (0 to 50, default 0).",
                         },
                     },
-                    "required": ["content"],
+                    "required": ["uid", "content"],
                 },
             },
         }
