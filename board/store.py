@@ -9,11 +9,12 @@ from typing import Any, Dict, Optional
 from agent.observations import dumps
 from tools.validation import ToolInputError
 
+from .gate import ProvenanceError, stash_rejected_draft, verify_b3_provenance
 from .schema import ENTRY_TYPES, validate_b2_post
 
 logger = logging.getLogger(__name__)
 
-BOARD_MODES = ("none", "b1", "b2")
+BOARD_MODES = ("none", "b1", "b2", "b3")
 BOARD_ENTRY_MAX_CHARS = 2_000
 BOARD_ENTRY_MAX_SERIALIZED = 4_096  # JSON escapes one control character as six
 BOARD_READ_ENVELOPE_CHARS = 32_768  # stays below observations.MAX_RESULT_CHARS, so never cut
@@ -62,7 +63,7 @@ def admit_prose(raw_args, *, author_role, max_day):
     return {"entry_type": "prose", "content": content}
 
 
-VALIDATORS = {"b1": admit_prose, "b2": validate_b2_post}
+VALIDATORS = {"b1": admit_prose, "b2": validate_b2_post, "b3": validate_b2_post}
 
 
 def _entry_seq(name, entry_id, default):
@@ -81,12 +82,13 @@ class BoardStore:
     once the result is ready to send, so a failed delivery loses nothing.
     """
 
-    def __init__(self, mode, *, audit_fp=None, validator=None):
+    def __init__(self, mode, *, audit_fp=None, validator=None, env=None, registry=None):
         if mode not in BOARD_MODES or mode == "none":
             raise ValueError(f"Unsupported board mode: {mode}")
         self.mode = mode
         self.pending = None  # set by board_read, taken by the dispatcher
         self._audit_fp = audit_fp
+        self._env, self._registry = env, registry  # what B3 checks claims against
         # Returns the BoardEntry fields of an admitted post.
         self._validator = validator or VALIDATORS[mode]
         self._entries = []
@@ -99,7 +101,10 @@ class BoardStore:
         return len(self._entries)
 
     def post(self, *, author_id, agent_role, raw_args, **at):
-        """Append one entry. `at` holds day, round_, sim_time, sequence and call_id."""
+        """Append one entry, or in B3 refuse and stash a claim that its evidence does not back.
+
+        `at` holds day, round_, sim_time, sequence and call_id.
+        """
         fields = self._validator(raw_args, author_role=agent_role, max_day=at["day"])
         seq = len(self._entries) + 1
         entry = BoardEntry(
@@ -119,6 +124,17 @@ class BoardStore:
                 f"Serialized board entry exceeds {BOARD_ENTRY_MAX_SERIALIZED} characters.",
                 serialized_chars=size,
             )
+        if self.mode == "b3":
+            try:
+                verify_b3_provenance(
+                    env=self._env,
+                    registry=self._registry,
+                    author_id=author_id,
+                    current_day=at["day"],
+                    **fields,
+                )
+            except ProvenanceError as e:
+                return self._refuse(e, author_id, agent_role, at, size, fields)
         self._entries.append(entry)
         chars = {} if entry.content is None else {"content_chars": len(entry.content)}
         self._audit(
@@ -140,6 +156,45 @@ class BoardStore:
             "sim_time": entry.sim_time,
             **chars,
         }
+
+    def _refuse(self, e, author_id, agent_role, at, size, fields):
+        """Stash an unproven B3 post with its author and return the error for the call."""
+        rejection = {"code": e.code, "reason": str(e)}
+        stash = stash_rejected_draft(
+            env=self._env,
+            author_id=author_id,
+            day=at["day"],
+            sequence=at["sequence"],
+            **rejection,
+            **fields,
+        )
+        after = {
+            "stash_slot": stash["stash_slot"],
+            "memo_count_after": stash.pop("memo_count_after"),
+        }
+        who = author_id, agent_role, at
+        self._audit(
+            "post_rejected",
+            *who,
+            **rejection,
+            serialized_chars=size,
+            stashed=True,
+            **stash,
+            **fields,
+        )
+        self._audit(
+            "draft_stashed",
+            *who,
+            rejection_code=e.code,
+            entry_type=fields["entry_type"],
+            overwrote_prior_draft=stash["overwrote_prior_draft"],
+            **after,
+        )
+        if stash["evicted_manual_title"] is not None:
+            self._audit(
+                "manual_memo_evicted", *who, evicted_title=stash["evicted_manual_title"], **after
+            )
+        return {"error": str(e), "code": e.code, "charged": True, "stashed": True, **stash}
 
     def prepare_delta_read(self, *, agent_id, agent_role):
         """Unseen peer entries. The cursor will pass everything posted so far."""

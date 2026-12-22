@@ -1266,13 +1266,13 @@ class EcommerceEnv:
     # Balance & Wallet
     # ================================================================
 
-    def get_balance(self) -> Dict[str, Any]:
+    def get_balance(self, *, account=None) -> Dict[str, Any]:
         # E: surface the in-transit/escrow bucket and the next few settlement
         # dates so the agent can plan working capital. pending_settlement is
         # sales revenue that has been shipped but not yet settled (net of any
         # refunds that already arrived); it becomes withdrawable on its
         # settle_date.
-        a = self.account
+        a = account or self.account
         upcoming: Dict[str, float] = {}
         for b in a.escrow_batches:
             sd = b["settle_date"]

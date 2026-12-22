@@ -3,6 +3,7 @@ from typing import Any, Dict
 from .base_ecommerce_tool import EcommerceBaseTool, register_tool
 
 MAX_MEMO_COUNT = 20
+AUTO_DRAFT_SLOT_TITLE = "latest_rejected_draft"
 
 
 @register_tool("operate_memory")
@@ -19,6 +20,17 @@ class OperateMemory(EcommerceBaseTool):
         if not action:
             return {
                 "error": "'action' is required. Use 'add', 'get', 'update', 'delete', or 'list'."
+            }
+
+        if (
+            title == AUTO_DRAFT_SLOT_TITLE
+            and action in ("add", "update")
+            and env.board
+            and env.board.mode == "b3"
+        ):
+            return {
+                "error": f"Memo title '{title}' is reserved for system-stashed rejected board "
+                "drafts. Choose a different title."
             }
 
         if action == "add":

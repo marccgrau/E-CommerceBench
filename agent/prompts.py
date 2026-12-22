@@ -110,6 +110,13 @@ _B2_NORMS = """Board norms (`B2` — Typed Schema):
   4. `order_proposal` (non-binding; does not spend or enqueue payments): `supplier`, `sku_id`, `unit_price`, `quantity`, `quantity_basis` (`intent`|`pending_order`|`receipt`), `as_of_day` (plus `pending_id` or `order_id` when backed).
   5. `decision` (enum-only intent; cannot spend): `action` (`proceed`|`hold`|`avoid`|`review`|`ack`), `target_kind`, `target_id`.
 - Use `board_read` (`mode="delta"` default, `mode="history"` cursor-neutral) exactly as documented. Board calls count against your 5 calls/day."""
+_B3_NORMS = (
+    _B2_NORMS.replace("`B2` — Typed Schema", "`B3` — Write-Gated Verified + Private Retention")
+    + """
+- Verification (`B3`): Every `fact`, `fail`, and `order_proposal` MUST cite a valid `evidence_id` (`obs_000001`) from your own tool outputs or daily delivery notices matching the exact entity, field, displayed value, and day (`current` balances and pending terms are rechecked live; use `historical` for dated snapshots). `restock_request` and `decision` require no `evidence_id`.
+- Unverified submissions are refused from the shared board and automatically saved in your private `operate_memory` under `"latest_rejected_draft"` (marked unverified; overwrites any prior auto-draft, or evicts your oldest manual note if all 20 slots are full).
+- Do not attempt to add/update `"latest_rejected_draft"` manually; use `operate_memory` `get`/`list`/`delete` to inspect or clear it."""
+)
 
 _M_FORM_TEAM = """You share %s team board (`board_post`, `board_read`). Supplier conversations, VIP membership, and supplier availability are also shared. Keep your cash balance private. You can act only on your own quotes, and purchases and VIP fees come out of your own bank.
 """
@@ -119,6 +126,7 @@ M_FORM_BOARD = {
     "none": "There is no board. Supplier conversations, VIP membership, and supplier availability are shared. Keep your balance private. You can act only on your own quotes. Purchases and VIP fees come out of your bank.",
     "b1": _M_FORM_TEAM % "an open-prose" + _B1_NORMS % "; no private balances",
     "b2": _M_FORM_TEAM % "a typed" + _B2_NORMS,
+    "b3": _M_FORM_TEAM % "a typed" + _B3_NORMS,
 }
 
 U_FORM_ROLE = """You are {agent_id}. Four agents run this firm: two Store Operators (operator_1, operator_2), a Procurement Buyer (buyer) and a Treasury & Risk Controller (controller). You have five calls per day. Unused calls expire. Your 20 memos are private.
@@ -135,4 +143,5 @@ U_FORM_DUTIES = {
 U_FORM_BOARD = {
     "b1": _U_FORM_TEAM % "an open-prose" + _B1_NORMS % "",
     "b2": _U_FORM_TEAM % "a typed" + _B2_NORMS,
+    "b3": _U_FORM_TEAM % "a typed" + _B3_NORMS,
 }
