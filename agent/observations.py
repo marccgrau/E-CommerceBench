@@ -6,7 +6,16 @@ from typing import Any, Dict, List, Optional
 
 MAX_RESULT_CHARS = 65_536
 PLACEHOLDER = "obs_000000"
-PINNED = ("turn", "truncated", "negotiation_responses", "orders_placed", "failed_orders")
+PINNED = (
+    "turn",
+    "truncated",
+    "negotiation_responses",
+    "orders_placed",
+    "failed_orders",
+    "pending_payment",
+    "pending_payments",
+    "receipt",
+)
 
 # Whitelist of evidence fields and their units. A row holds these keys and no others.
 ROW_FIELDS = {
@@ -41,6 +50,29 @@ ROW_FIELDS = {
         "ordered_quantity": "units",
         "arrived_quantity": "units",
     },
+    "pending_terms": {
+        "pending_id": None,
+        "kind": None,
+        "supplier": None,
+        "sku_id": None,
+        "quantity": "units",
+        "negotiated_price": "CNY",
+        "executable_charge": "CNY",
+        "cycle": "count",
+        "status": None,
+        "requires_vip_fee": None,
+        "linked_fee_pending_id": None,
+    },
+    "receipt": {
+        "order_id": None,
+        "pending_id": None,
+        "kind": None,
+        "supplier": None,
+        "sku_id": None,
+        "quantity": "units",
+        "unit_price": "CNY",
+        "charged_total": "CNY",
+    },
 }
 
 # source -> ((kind, function returning the result's row dicts), ...)
@@ -50,11 +82,18 @@ ROW_SOURCES = {
             "quote",
             lambda r: [x for x in r.get("negotiation_responses", []) if x["price"] is not None],
         ),
+        ("pending_terms", lambda r: [r["pending_payment"]] if "pending_payment" in r else []),
+        ("receipt", lambda r: r.get("orders_placed", [])),
     ),
+    "check_pending_payments": (("pending_terms", lambda r: r["pending_payments"]),),
+    "decide_payment": (("receipt", lambda r: [r["receipt"]] if "receipt" in r else []),),
     "check_balance": (("balance", lambda r: [r]),),
     "check_warehouse": (("warehouse", lambda r: list(r["items"].values())),),
     "trace_return_sources": (("return_trace", lambda r: r.get("products", [])),),
-    "daily_briefing": (("delivery", lambda r: r["deliveries"]),),
+    "daily_briefing": (
+        ("delivery", lambda r: r["deliveries"]),
+        ("pending_terms", lambda r: r.get("pending_payments", [])),
+    ),
 }
 
 
@@ -81,6 +120,8 @@ def fit(result, limit=MAX_RESULT_CHARS):
         tables = [
             k for k, v in result.items() if isinstance(v, (list, dict)) and v and k not in PINNED
         ]
+        if not tables and result.get("pending_payments"):
+            tables = ["pending_payments"]  # an ignored queue must not end the run
         if tables:
             key = max(tables, key=lambda k: len(dumps(result[k])))
             rows, removed = result[key], 0

@@ -133,13 +133,14 @@ def _trigger_supplier_bankruptcy(env, supplier_name: str) -> None:
     env._log_event(f"Supplier {supplier_name} has permanently ceased operations.")
 
 
-def _increment_supplier_order_count(env, supplier_name: str) -> int:
-    if not hasattr(env, "supplier_order_count"):
-        env.supplier_order_count = {}
-    env.supplier_order_count[supplier_name] = (
-        env.supplier_order_count.get(supplier_name, 0) + 1
-    )
-    return env.supplier_order_count[supplier_name]
+def _count_payment(env, supplier_name: str) -> None:
+    """Each successful payment uses one of the supplier's order slots."""
+    count = env.supplier_order_count.get(supplier_name, 0) + 1
+    env.supplier_order_count[supplier_name] = count
+    # bankruptcy_threshold is per-supplier (from suppliers.csv, range 10-20).
+    if count >= int(env.supplier_info.get(supplier_name, {}).get("bankruptcy_threshold", 20)):
+        _trigger_supplier_bankruptcy(env, supplier_name)
+        env.record_operation("exhausted", supplier=env.suppliers[supplier_name])
 
 
 def append_chatbox_log(

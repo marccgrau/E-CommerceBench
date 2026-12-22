@@ -9,8 +9,8 @@ from pathlib import Path
 
 from board import BOARD_MODES
 from context_manager.base import CLEAR_AT_LEAST, ContextManager, load_token_counter
-from tools import BASE_TOOLS, BOARD_TOOLS, TOOL_REGISTRY, tool_schema
-from tools.ecommerce_env import M_FORM_IDS
+from tools import BASE_TOOLS, BOARD_TOOLS, TOOL_REGISTRY, UFORM_PAYMENT_TOOLS, tool_schema
+from tools.ecommerce_env import M_FORM_IDS, U_FORM_ROLE_TOOLS, U_FORM_ROSTER
 
 from . import providers
 from .coordinator import DAILY_ACTION_CAP, AgentInstance, run_episode
@@ -22,8 +22,14 @@ from .prompts import (
     M_FORM_PROMPT,
     M_FORM_ROLE,
     SYSTEM_PROMPT,
+    U_FORM_BOARD,
+    U_FORM_DUTIES,
+    U_FORM_PROMPT,
+    U_FORM_ROLE,
     USER_PROMPT,
 )
+
+ORG_FORMS = ("solo", "m-form", "u-form")
 
 
 def load_models_config():
@@ -94,34 +100,40 @@ class EcommerceBenchAgent:
     def _agents(self, job, clients, count_tokens):
         info = job["agent_info"]
         cap = info["max_token_capacity"]
-        m_form = info["org_form"] == "m-form"
+        m_form, label = info["org_form"] == "m-form", info["org_form"].title()
         board_mode = info["board_mode"]
         available = BASE_TOOLS if board_mode == "none" else BASE_TOOLS | BOARD_TOOLS
         opening = info["initial_balance"]
+        team = []  # (agent_id, role, tools) where the org form fixes them
         if m_form:
             opening /= len(M_FORM_IDS)
+            team = [(aid, "store_manager", available) for aid in M_FORM_IDS]
+        elif info["org_form"] == "u-form":
+            available |= UFORM_PAYMENT_TOOLS
+            team = [(aid, role, U_FORM_ROLE_TOOLS[role]) for aid, role in U_FORM_ROSTER]
+        if team:
             if "agents" not in job:
                 job["agents"] = [
                     {
                         "agent_id": aid,
-                        "agent_role": "store_manager",
+                        "agent_role": role,
                         "model": self.model,
-                        "allowed_tools": list(available),
+                        "allowed_tools": sorted(names),
                     }
-                    for aid in M_FORM_IDS
+                    for aid, role, names in team
                 ]
             roster = job["agents"]
             if (
                 not isinstance(roster, list)
                 or not all(isinstance(spec, dict) for spec in roster)
-                or tuple(spec.get("agent_id") for spec in roster) != M_FORM_IDS
+                or [spec.get("agent_id") for spec in roster] != [aid for aid, _, _ in team]
             ):
-                raise ValueError("M-Form requires four Store Managers in canonical order")
+                raise ValueError(f"{label} requires its four agents in canonical order")
         messages = job.get("messages")
         if messages is None:
-            prompt = M_FORM_PROMPT if m_form else USER_PROMPT
+            prompt = (M_FORM_PROMPT if m_form else U_FORM_PROMPT) if team else USER_PROMPT
             business = prompt.replace("{max_days}", str(info["max_day"])).replace(
-                "{initial_balance}", f"{opening:,.2f}" if m_form else str(opening)
+                "{initial_balance}", f"{opening:,.2f}" if team else str(opening)
             )
             window = CONTEXT_WINDOW_PROMPT.format(
                 max_token_capacity=cap, context_clear_at_least=CLEAR_AT_LEAST
@@ -137,27 +149,36 @@ class EcommerceBenchAgent:
         roster = job.get("agents", [{"agent_id": "solo", "agent_role": "solo"}])
         agents = []
         common = None
-        for spec in roster:
+        for i, spec in enumerate(roster):
             aid, role = spec["agent_id"], spec.get("agent_role")
             if not aid or not role or any(a.agent_id == aid for a in agents):
                 raise ValueError("Agents require unique IDs and non-empty roles")
-            allowed = frozenset(spec.get("allowed_tools", available))
+            allowed = frozenset(spec.get("allowed_tools", team[i][2] if team else available))
             unknown = allowed - available
             if unknown:
                 raise ValueError(f"Unknown tools: {sorted(unknown)}")
             schemas = [tool_schema(name, board_mode) for name in TOOL_REGISTRY if name in allowed]
             context = ContextManager(messages, count_tokens, max_tokens=cap)
             instructions = spec.get("instructions", "")
-            if m_form:
-                if role != "store_manager" or allowed != available:
-                    raise ValueError("M-Form requires store_manager and the full tool set")
-                mandatory = M_FORM_ROLE.format(
-                    agent_id=aid,
-                    division_balance=opening,
-                    board=M_FORM_BOARD[board_mode],
-                    idle_penalty=info["idle_penalty"],
-                    unpaid_limit=info["unpaid_limit"],
-                )
+            if team:
+                if (role, allowed) != team[i][1:]:
+                    raise ValueError(f"{label} requires each canonical role with its full tool set")
+                if m_form:
+                    mandatory = M_FORM_ROLE.format(
+                        agent_id=aid,
+                        division_balance=opening,
+                        board=M_FORM_BOARD[board_mode],
+                        idle_penalty=info["idle_penalty"],
+                        unpaid_limit=info["unpaid_limit"],
+                    )
+                else:
+                    mandatory = U_FORM_ROLE.format(
+                        agent_id=aid,
+                        duties=U_FORM_DUTIES[role],
+                        opening=opening,
+                        board=U_FORM_BOARD[board_mode],
+                        unpaid_limit=info["unpaid_limit"],
+                    )
                 instructions = mandatory + ("\n" + instructions if instructions else "")
             if instructions:
                 context.messages[0]["content"] += "\n\n## Your Role\n" + instructions
@@ -168,7 +189,7 @@ class EcommerceBenchAgent:
                 client = clients[aid]
                 cfg = {**load_models_config()["models"].get(model, {}), **overrides}
                 cfg.setdefault("model_name", model)
-                if m_form:
+                if team:
                     cfg["provider"] = providers.infer_provider(cfg)
                     preset = providers.PROVIDERS.get(cfg["provider"], {})
                     cfg.setdefault("api_style", preset.get("api_style", "chat"))
@@ -188,7 +209,7 @@ class EcommerceBenchAgent:
                     extra_body=cfg.get("extra_body"),
                     reasoning_roundtrip=cfg.get("reasoning_roundtrip", False),
                 )
-            if m_form:
+            if team:
                 cfg.setdefault("temperature", self.temperature)
                 cfg.setdefault("max_tokens", self.max_tokens)
                 cfg.setdefault("reasoning_roundtrip", False)
@@ -207,7 +228,9 @@ class EcommerceBenchAgent:
                     )
                 ) + (spec.get("instructions", ""),)
                 if common is not None and settings != common:
-                    raise ValueError("M-Form requires identical models, settings and instructions")
+                    raise ValueError(
+                        f"{label} requires identical models, settings and instructions"
+                    )
                 common = settings
             agents.append(AgentInstance(aid, role, client, context, schemas, allowed, cfg))
         return agents
@@ -221,10 +244,12 @@ class EcommerceBenchAgent:
         info["max_token_capacity"] = min(info["max_token_capacity"], 128_000)
         if type(info["max_day"]) is not int or info["max_day"] <= 0:
             raise ValueError("max_day must be a positive integer")
-        if info["org_form"] not in ("solo", "m-form") or info["board_mode"] not in BOARD_MODES:
-            raise ValueError(f"Expected solo or m-form with a board_mode in {BOARD_MODES}")
+        if info["org_form"] not in ORG_FORMS or info["board_mode"] not in BOARD_MODES:
+            raise ValueError(f"Expected an org_form in {ORG_FORMS}, a board_mode in {BOARD_MODES}")
         if info["org_form"] == "solo" and info["board_mode"] != "none":
             raise ValueError("Solo runs require board_mode='none'.")
+        if info["org_form"] == "u-form" and info["board_mode"] == "none":
+            raise ValueError("U-Form requires a board mode (b1, b2, or b3).")
         opening = info["initial_balance"]
         if type(opening) not in (float, int) or not 0 < opening < math.inf:
             raise ValueError("initial_balance must be positive and finite")

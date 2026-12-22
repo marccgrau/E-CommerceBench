@@ -14,7 +14,7 @@ from board import (
     BoardStore,
 )
 from tools import BOARD_TOOLS, TOOL_REGISTRY, ecommerce_tool_map, tool_schema
-from tools.ecommerce_env import EcommerceEnv
+from tools.ecommerce_env import U_FORM_ROLE_TOOLS, U_FORM_ROSTER, EcommerceEnv
 from tools.opponent.supplier_llm import SupplierLLM
 from tools.validation import ToolInputError, validate_call
 
@@ -153,8 +153,8 @@ class EcommerceToolManager:
         env = self.env
         board_mode = env.board.mode if env.board else "none"
         cell = (
-            f"M-Form × {board_mode.upper() if env.board else 'No-Board'}"
-            if env.org_form == "m-form"
+            f"{env.org_form.title()} × {board_mode.upper() if env.board else 'No-Board'}"
+            if env.org_form != "solo"
             else (None if "agents" in self.job else "Solo")
         )
         models = {agent.model_cfg["model_name"] for agent in agents}
@@ -265,8 +265,12 @@ class EcommerceToolManager:
         """Project only the preceding close visible to these viewers."""
         env, summary = self.env, self._summary or {}
         private = env.org_form == "m-form"
-        if private and len(viewers) != 1:
-            raise ValueError("An M-Form briefing requires one viewer")
+        if env.org_form != "solo" and len(viewers) != 1:
+            raise ValueError("A team briefing requires one viewer")
+        # In U-Form a briefing tells each role only what its own tools could show.
+        role_tools = None
+        if env.payment_queue:
+            role_tools = U_FORM_ROLE_TOOLS[dict(U_FORM_ROSTER)[viewers[0]]]
         a = env.account_for(viewers[0])
         if private:
             if a.frozen:
@@ -285,8 +289,11 @@ class EcommerceToolManager:
             "yesterday": {k: summary[k] for k in BRIEFING_FIELDS} if summary else None,
             "deliveries": [dict(d) for d in summary.get("deliveries", [])],
         }
+        if role_tools and "check_pending_payments" in role_tools:
+            body["pending_payments"] = env.payment_queue.list_unresolved()
+        sees_balance = role_tools is None or "check_balance" in role_tools
         daily_cost = env.current_daily_ops_cost(account=a) or min(env.ops_cost_per_day.values())
-        if a.bank_balance < daily_cost:
+        if sees_balance and a.bank_balance < daily_cost:
             warning = (
                 f"A negative closing bank balance for {env.unpaid_limit} consecutive days freezes your division."
                 if private

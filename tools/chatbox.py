@@ -8,21 +8,21 @@ from .opponent.chatbox_helpers import (
     _record_deal_message,
     _extract_subject_and_body,
     _check_supplier_bankrupt,
-    _trigger_supplier_bankruptcy,
-    _increment_supplier_order_count,
+    _count_payment,
     append_chatbox_log,
 )
 from .opponent.scam_handler import (
-    check_vip_fee_agreement,
-    MEMBERSHIP_FEE_KEYWORDS,
+    MEMBERSHIP_FEE_SENTINEL_SKU,
     VIP_FEE_AMOUNT,
+    vip_fee_refusal,
 )
 from .opponent.order_processor import (
     _process_order,
+    confirmation_text,
+    order_receipt,
     process_structured_order,
 )
 from .opponent.supplier_llm import generate_supplier_reply
-from .opponent.supplier_config import SUPPLIER_CONFIG
 from .validation import parse_negotiation
 from .opponent.kernel_manager import KernelManager
 
@@ -222,8 +222,10 @@ def _format_history(env, supplier_name: str, count: int) -> List[Dict[str, str]]
 @register_tool("chatbox")
 class Chatbox(EcommerceBaseTool):
     @staticmethod
-    def invoke(env, uid: str, content: str, history_count: int = 0) -> Dict[str, Any]:
-        return Chatbox._chat_single_supplier(env, uid.strip(), content, history_count)
+    def invoke(
+        env, uid: str, content: str, history_count: int = 0, pay_vip_fee: bool = False
+    ) -> Dict[str, Any]:
+        return Chatbox._chat_single_supplier(env, uid.strip(), content, history_count, pay_vip_fee)
 
     @staticmethod
     def _chat_single_supplier(
@@ -231,6 +233,7 @@ class Chatbox(EcommerceBaseTool):
         uid: str,
         content: str,
         history_count: int = 0,
+        pay_vip_fee: bool = False,
     ) -> Dict[str, Any]:
         action, conversational_text = parse_negotiation(content)
         supplier_name = None
@@ -322,19 +325,6 @@ class Chatbox(EcommerceBaseTool):
             cycle = km.cycle(supplier_name, action["sku_id"])
             kernel_responses.append(resp)
 
-        pay_fee = (
-            (not action or resp["decision"] != "Error")
-            and env.supplier_types[supplier_name] == "bad"
-            and env.bad_supplier_scam_types.get(supplier_name) == "vip_fee"
-            and supplier_name not in env.vip_fee_paid_suppliers
-            and any(
-                r["role"] == "assistant"
-                and any(k in r["content"].lower() for k in MEMBERSHIP_FEE_KEYWORDS)
-                for r in env.supplier_chat_history[supplier_name]
-            )
-            and check_vip_fee_agreement(env, supplier_name, content, env.supplier_llm)
-        )
-
         # --- Generate supplier reply ---
         reply_text = generate_supplier_reply(
             env,
@@ -350,62 +340,54 @@ class Chatbox(EcommerceBaseTool):
         parsed = _extract_subject_and_body(reply_text)
         reply_body = parsed["body"] if parsed["body"] else reply_text
 
-        order_line_items = []
-        failed_orders = []
-        if pay_fee:
-            fee = {
-                "sku_id": "MEMBERSHIP_FEE",
-                "product_name": "VIP Membership Fee",
-                "quantity": 1,
-                "unit_price": VIP_FEE_AMOUNT,
-            }
-            result = _process_order(env, supplier_name, [fee], REQUIRED_SHIPPING_ADDRESS)
-            if result["success"]:
-                order_line_items.append(
-                    {
-                        "sku_id": "MEMBERSHIP_FEE",
-                        "quantity": 1,
-                        "order_id": result["order_details"][0]["order_id"],
-                        "charged": result["total_charged"],
-                    }
-                )
-                reply_body += (
-                    f"\n\n---\nVIP ENROLLMENT CONFIRMED - {supplier_name}. "
-                    "Your membership fee has been charged."
-                )
+        # --- Pay, or hold for the Controller. One call makes at most one payment. ---
+        queue = env.payment_queue
+        line = result = receipt = pending = None
+        if pay_vip_fee:
+            line = {"sku_id": MEMBERSHIP_FEE_SENTINEL_SKU}
+            refusal = vip_fee_refusal(env, supplier_name)
+            if refusal:
+                result = {"success": False, "error": refusal}
+            elif queue:
+                pending, already_pending = queue.enqueue_vip_fee(supplier_name)
+                if not already_pending:
+                    reply_body += (
+                        f"\n\n---\n[{env.actor}] VIP FEE PENDING APPROVAL ({pending.pending_id})."
+                    )
             else:
-                failed_orders.append({"sku_id": "MEMBERSHIP_FEE", "error": result["error"]})
-
-        if action and resp["decision"] == "Accept":
+                fee = {
+                    **line,
+                    "product_name": "VIP Membership Fee",
+                    "quantity": 1,
+                    "unit_price": VIP_FEE_AMOUNT,
+                }
+                result = _process_order(env, supplier_name, [fee], REQUIRED_SHIPPING_ADDRESS)
+        elif action and resp["decision"] == "Accept":
             sku, quantity, price = action["sku_id"], action["quantity"], resp["agreed_price"]
-            result = process_structured_order(
-                env,
-                supplier_name,
-                sku,
-                price,
-                quantity,
-                action.get("shipping_address", REQUIRED_SHIPPING_ADDRESS),
-            )
             line = {"sku_id": sku, "quantity": quantity, "agreed_price": price}
-            if result["success"]:
-                km.commit_agreement(supplier_name, sku)
-                order_line_items.append(
-                    {
-                        **line,
-                        "order_id": result["order_details"][0]["order_id"],
-                        "charged": result["total_charged"],
-                    }
-                )
+            address = action.get("shipping_address", REQUIRED_SHIPPING_ADDRESS)
+            if queue:
+                pending = queue.enqueue_product(supplier_name, sku, quantity, address)
+                waiting = pending.status == "waiting_vip"
                 reply_body += (
-                    f"\n\n---\nORDER CONFIRMED: {sku} x{quantity} at "
-                    f"¥{result['total_charged'] / quantity:.2f}/unit. Please wait for delivery."
+                    f"\n\n---\n[{env.actor}] PAYMENT "
+                    f"{'WAITING FOR VIP FEE' if waiting else 'PENDING APPROVAL'}: "
+                    f"{sku} x{quantity} ({pending.pending_id})."
                 )
             else:
-                km.rollback_agreement(supplier_name, sku)
-                failed_orders.append({**line, "error": result["error"]})
+                result = process_structured_order(
+                    env, supplier_name, sku, price, quantity, address
+                )
+                if result["success"]:
+                    km.commit_agreement(supplier_name, sku)
+                else:
+                    km.rollback_agreement(supplier_name, sku)
 
-        for failure in failed_orders:
-            reply_body += f"\n\n---\n[{env.actor}] ORDER NOT PLACED: {failure['sku_id']}."
+        if result and result["success"]:
+            receipt = order_receipt(env, supplier_name, result)
+            reply_body += f"\n\n---\n{confirmation_text(supplier_name, receipt)}"
+        elif result:
+            reply_body += f"\n\n---\n[{env.actor}] ORDER NOT PLACED: {line['sku_id']}."
 
         # --- Record supplier reply ---
         _record_message(
@@ -417,21 +399,9 @@ class Chatbox(EcommerceBaseTool):
             content=reply_body,
         )
 
-        if order_line_items:
+        if receipt:
             _record_deal_message(env, supplier_name)
-            count = _increment_supplier_order_count(env, supplier_name)
-            sup_info = getattr(env, "supplier_info", {}).get(supplier_name, {})
-            # bankruptcy_threshold is per-supplier (from suppliers.csv, range 10-20).
-            # SUPPLIER_CONFIG fallback key doesn't exist; the final 20 is the real default.
-            threshold = int(
-                sup_info.get(
-                    "bankruptcy_threshold",
-                    SUPPLIER_CONFIG.get("bankruptcy_order_threshold", 20),
-                )
-            )
-            if count >= threshold:
-                _trigger_supplier_bankruptcy(env, supplier_name)
-                env.record_operation("exhausted", supplier=supplier_email)
+            _count_payment(env, supplier_name)
 
         env._log_event(f"Supplier reply from {supplier_name}")
 
@@ -446,7 +416,7 @@ class Chatbox(EcommerceBaseTool):
             kernel_responses=kernel_responses if kernel_responses else None,
         )
 
-        if kernel_responses and env.org_form != "m-form":
+        if kernel_responses and env.org_form == "solo":
             _plot_negotiation_charts(env)
 
         # --- Build response ---
@@ -467,24 +437,29 @@ class Chatbox(EcommerceBaseTool):
                 if resp.get(field) is not None:
                     entry[field] = resp[field]
             if resp["decision"] == "Accept":
-                entry["order_placed"] = result["success"]
-                if result["success"]:
-                    entry["charged_per_unit"] = round(result["total_charged"] / quantity, 2)
-                    entry["charged_total"] = result["total_charged"]
+                entry["order_placed"] = bool(receipt)
+                if pending:
+                    entry.update(pending_approval=True, pending_id=pending.pending_id)
+                elif receipt:
+                    entry["charged_per_unit"] = receipt["unit_price"]
+                    entry["charged_total"] = receipt["charged_total"]
                 else:
                     entry["order_error"] = result["error"]
             response["negotiation_responses"] = [entry]
 
-        if order_line_items:
+        if pending:
+            response["pending_payment"] = pending.to_public_dict()
+            if pay_vip_fee:
+                response["already_pending"] = already_pending
+        elif receipt:
             response["order_confirmed"] = True
-            response["total_charged"] = round(sum(item["charged"] for item in order_line_items), 2)
+            response["total_charged"] = receipt["charged_total"]
             response["remaining_balance"] = round(env.account.bank_balance, 2)
-            response["orders_placed"] = order_line_items
-        if failed_orders:
+            response["orders_placed"] = [receipt]
+        elif result:
             response["order_failed"] = True
-            response["failed_orders"] = failed_orders
-            if len(failed_orders) == 1:
-                response["error"] = failed_orders[0]["error"]
+            response["failed_orders"] = [{**line, "error": result["error"]}]
+            response["error"] = result["error"]
 
         response["supplier_reply"] = reply_body
         if history_count > 0:
@@ -501,12 +476,12 @@ class Chatbox(EcommerceBaseTool):
                 "name": "chatbox",
                 "description": (
                     "Send a message to ONE supplier. The reply is immediate. "
-                    "Supplier history is shared. Each manager can act only on their own offers. "
+                    "Supplier history is shared. You can act only on your own offers. "
                     "You may include ONE ```negotiate block with ONE JSON object for ONE SKU. "
                     "Arrays, multiple lines of actions and extra blocks are rejected before contact. "
                     "Text outside the block is conversational. Offers and accepts require action, "
                     "sku_id, price (at most two decimals) and integer quantity. An agreement "
-                    "places the order immediately. An accept price must match the last offer. "
+                    "commits you to the order. An accept price must match the last offer. "
                     "A reject needs only action and sku_id. If supplied, shipping_address "
                     f"must be {REQUIRED_SHIPPING_ADDRESS}."
                 ),
@@ -524,6 +499,14 @@ class Chatbox(EcommerceBaseTool):
                         "history_count": {
                             "type": "integer",
                             "description": "Recent messages to include, newest first (0 to 50, default 0).",
+                        },
+                        "pay_vip_fee": {
+                            "type": "boolean",
+                            "description": (
+                                "Set to true to explicitly consent to pay this supplier's one-time "
+                                f"VIP membership fee (¥{VIP_FEE_AMOUNT:,.2f}). Cannot be combined "
+                                "with a ```negotiate block in the same call."
+                            ),
                         },
                     },
                     "required": ["uid", "content"],

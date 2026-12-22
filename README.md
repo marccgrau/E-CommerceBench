@@ -449,6 +449,7 @@ python run.py --model gemini-3.5-flash                               # full 365-
 python run.py --model gemini-3.5-flash --runs 5                      # 5 parallel episodes
 python run.py --model claude-opus-4-8 --org-form m-form --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form m-form --board-mode b1 --seed 7 --max-days 10
+python run.py --model claude-opus-4-8 --org-form u-form --board-mode b1 --seed 7 --max-days 10
 BENCHMARK_MODEL=gemini-3.5-flash BENCHMARK_MAX_LLM_CALLS=22000 bash run.sh
 ```
 
@@ -458,6 +459,9 @@ once everyone has used or forfeited their share. Rejected calls count.
 Only the first call in a reply can run. A chatbox call takes one `uid` and at
 most one negotiation for one SKU. Results under this clock are not comparable
 with the original leaderboard.
+
+In every arm, an agent pays a supplier's one-time VIP fee by calling `chatbox`
+with `pay_vip_fee=true` and no negotiation block. Prose never triggers the fee.
 
 [M-Form × No-Board](docs/specs/03-mform-isolated-budgets.md) gives each of four
 Store Managers one store slot, a quarter of starting cash (¥25,000 by default),
@@ -481,6 +485,16 @@ reaches those without moving the read cursor. Posts and reads use daily calls.
 `trajectories/run_<i>_board.jsonl` records every post, delivery, omission and
 rejection.
 
+[U-Form × B1](docs/specs/05-uform-order-gate.md) splits one firm by function: two
+Store Operators with up to two stores each, a Procurement Buyer, and a Treasury &
+Risk Controller. They share one bank account and warehouse, and each role gets
+only its own tools. It needs a board. An accepted order or VIP fee becomes a
+proposal in a system payment queue, separate from the board, and nothing is
+charged until the Controller approves it with `decide_payment`. A veto or a
+failed check puts the negotiation back at the agreed price. Products from an
+unpaid VIP supplier wait for that supplier's fee. The analysis file lists every
+proposal and its outcome in `payment_proposals`.
+
 Use [a job file](docs/model_providers.md#multi-agent-jobs) to set roles,
 models and tool access. `--seed` overrides the job seed (default 20260122).
 Run `i` adds `i` to that seed. `--max-turns` optionally limits replies across
@@ -494,7 +508,7 @@ for each session. Balance files distinguish daily `close` from `post_freeze` and
 in metadata because insolvency can occur on the last day.
 
 Run the offline tests with
-`python -m unittest tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
+`python -m unittest tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
 
 Analysis of a finished run:
 

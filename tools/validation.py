@@ -23,6 +23,7 @@ TYPES = {
     "object": lambda v: type(v) is dict,
 }
 FENCE = re.compile(r"```negotiate", re.I)
+PENDING_ID = re.compile(r"pay_\d{6}", re.ASCII)
 BLOCK = re.compile(r"```negotiate\s*([\s\S]*?)```", re.I)
 _LINE = {"sku_id": {"type": "string"}}
 _PRICED = {
@@ -141,6 +142,13 @@ def validate_call(name, parameters, raw):
     if name == "board_post" and type(args.get("content")) is str and not args["content"].strip():
         raise ToolInputError("empty_content", "Board post content must not be empty.")
     check(parameters, args, name)
+    if name == "decide_payment" and not PENDING_ID.fullmatch(args["pending_id"]):
+        raise ToolInputError("invalid_argument", "pending_id must look like 'pay_000001'.")
     if name == "chatbox":
+        if args.get("pay_vip_fee") and FENCE.search(args["content"]):
+            raise ToolInputError(
+                "fan_out_rejected",
+                "pay_vip_fee cannot be combined with a negotiate block in the same chatbox call.",
+            )
         parse_negotiation(args["content"])
     return args
