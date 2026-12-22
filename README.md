@@ -451,6 +451,7 @@ python run.py --model claude-opus-4-8 --org-form m-form --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form m-form --board-mode b1 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form u-form --board-mode b1 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form u-form --board-mode b2 --seed 7 --max-days 10
+python run.py --model claude-opus-4-8 --org-form u-form --board-mode b3 --seed 7 --max-days 10
 BENCHMARK_MODEL=gemini-3.5-flash BENCHMARK_MAX_LLM_CALLS=22000 bash run.sh
 ```
 
@@ -504,6 +505,15 @@ or `decision`. Prose, unknown fields and out-of-range values are refused.
 well-formed claim that is wrong still gets posted. Reads work as in B1, and no
 post can create, approve or pay a hold in the payment queue.
 
+`--board-mode b3` puts a [write gate](docs/specs/07-write-gated-board-b3.md) on
+the same five records. A `fact`, `fail` or `order_proposal` must cite an
+`obs_id` that its author was shown, and match it in entity, value and day.
+Claims about a `current` balance or open payment are also checked against the
+live state. A claim that fails is not posted. It costs its call and is saved,
+marked unverified, as the author's private memo `latest_rejected_draft`. That
+memo replaces the previous draft, or the oldest note if all 20 memos are in use.
+Malformed posts are refused as in B2 and not saved.
+
 Use [a job file](docs/model_providers.md#multi-agent-jobs) to set roles,
 models and tool access. `--seed` overrides the job seed (default 20260122).
 Run `i` adds `i` to that seed. `--max-turns` optionally limits replies across
@@ -517,7 +527,7 @@ for each session. Balance files distinguish daily `close` from `post_freeze` and
 in metadata because insolvency can occur on the last day.
 
 Run the offline tests with
-`python -m unittest tests.test_typed_schema_board_b2 tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
+`python -m unittest tests.test_write_gated_board_b3 tests.test_typed_schema_board_b2 tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
 
 Analysis of a finished run:
 
@@ -531,7 +541,7 @@ python evaluation/extract_chatbox.py log/<session>/trajectories/run_0_messages.j
 ```
 agent/            turn-based agent loop, LLM client, provider presets, prompts
 context_manager/  token-counted context editing for episodes that overflow
-board/            shared team board: entries, typed schema, read cursors, audit ledger
+board/            shared team board: entries, typed schema, write gate, read cursors, audit ledger
 tools/            the 17 base tools the agent acts through, plus two for the board
   opponent/       negotiation: kernel, per-(supplier,SKU) instances, fraud, metrics
 data/             products, suppliers, categories, events, promotions

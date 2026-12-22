@@ -139,6 +139,23 @@ class TypedBoardCase(OrderGateCase):
             row["arrival_time"] = self.env.current_time
         self.advance()
 
+    def launch(self, form, board_mode, log_dir, action):
+        """Start a one-day run from the command line, with scripted clients."""
+        roster = [k for k, _ in U_FORM_ROSTER] if form == "u-form" else M_FORM_IDS
+        options = dict(supplier_llm=supplier, count_tokens=count)
+        options["clients"] = {k: Script(action) for k in roster}
+        original = EcommerceBenchAgent.run
+        argv = ["run.py", "--model", "script", "--max-days", "1", "--log-dir", str(log_dir)]
+        with (
+            patch.object(sys, "argv", [*argv, "--org-form", form, "--board-mode", board_mode]),
+            patch.object(
+                EcommerceBenchAgent, "run", lambda agent, job: original(agent, job, **options)
+            ),
+            patch("run.print"),
+            patch("run.logging.basicConfig"),
+        ):
+            return run.main()
+
     def true_claims(self, form, board_mode="b2"):
         """Trade for a day, then state every fact the agents were shown, citing its obs_id."""
         env = self.make(form, board_mode)
@@ -370,7 +387,6 @@ class TypedBoardTests(TypedBoardCase):
     # T1
     def test_launch_and_schema_parity(self):
         offered = set()
-        original = EcommerceBenchAgent.run
 
         def main(form, log_dir):
             norms = {"m-form": M_FORM_BOARD, "u-form": U_FORM_BOARD}.get(form, {}).get("b2")
@@ -383,19 +399,7 @@ class TypedBoardTests(TypedBoardCase):
                 offered.add(json.dumps([t for t in req["tools"] if t["name"] in BOARD_TOOLS]))
                 return [call("board_read")]
 
-            roster = [k for k, _ in U_FORM_ROSTER] if form == "u-form" else M_FORM_IDS
-            options = dict(supplier_llm=supplier, count_tokens=count)
-            options["clients"] = {k: Script(check) for k in roster}
-            argv = ["run.py", "--model", "script", "--max-days", "1", "--log-dir", str(log_dir)]
-            with (
-                patch.object(sys, "argv", [*argv, "--org-form", form, "--board-mode", "b2"]),
-                patch.object(
-                    EcommerceBenchAgent, "run", lambda agent, job: original(agent, job, **options)
-                ),
-                patch("run.print"),
-                patch("run.logging.basicConfig"),
-            ):
-                return run.main()
+            return self.launch(form, "b2", log_dir, check)
 
         for form, cell in zip(FORMS, ("M-Form × B2", "U-Form × B2")):
             self.assertEqual(main(form, self.root / form), 0)

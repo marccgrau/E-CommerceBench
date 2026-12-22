@@ -83,7 +83,10 @@ class EcommerceToolManager:
             self.registry = ObservationRegistry(create("trajectories", "observations.jsonl"))
             if board_mode != "none":
                 self.env.board = BoardStore(
-                    board_mode, audit_fp=create("trajectories", "board.jsonl")
+                    board_mode,
+                    audit_fp=create("trajectories", "board.jsonl"),
+                    env=self.env,
+                    registry=self.registry,
                 )
             self._metadata_fp = create("metrics", "metadata.json")
             self._analysis_fp = create("metrics", "analysis.json")
