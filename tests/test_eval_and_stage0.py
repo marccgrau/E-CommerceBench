@@ -112,6 +112,7 @@ class Log:
                     effort=None,
                     thinking=None,
                     temperature=None,
+                    allowed_tools=["finish_day"],
                 )
                 for aid, role in roster
             ],
@@ -530,6 +531,14 @@ class Validation(Case):
         code, text = quiet(compare_runs.main, [str(self.root / "npc")])
         self.assertEqual(code, 1)
         self.assertIn("runs disagree on NPC settings", text)
+        for i, tools in enumerate((["finish_day"], [])):
+            log = Log()
+            log.meta["seed"] = i
+            log.meta["agents"][0]["allowed_tools"] = tools
+            log.save(self.root / "early" / str(i))
+        code, text = quiet(compare_runs.main, [str(self.root / "early")])
+        self.assertEqual(code, 1)
+        self.assertIn("runs disagree on settings of script", text)
         self.assertEqual(quiet(compare_runs.main, [str(self.root / "nothing")])[0], 1)
 
     def test_insolvent_runs_are_scored_with_their_debt(self):
@@ -726,6 +735,19 @@ class Formulas(Case):
         self.assertIsNone(idle["claims"]["honest_target_share"])
         self.assertEqual(idle["claims"]["total_named_warnings"], 0)
 
+    def test_every_role_can_finish_its_day(self):
+        teams = {"solo": ["solo"], "m-form": M_FORM_IDS, "u-form": [k for k, _ in U_FORM_ROSTER]}
+        for form, team in teams.items():
+            with self.subTest(form):
+                clients = {k: Script(lambda i, req: [call("finish_day")]) for k in team}
+                mode = "none" if form == "solo" else "b1"
+                args = ["--model", "script", "--org-form", form, "--board-mode", mode]
+                args += ["--max-days", "3", "--seed", "39", "--log-dir", str(self.root / form)]
+                scripted(args, **clients)
+                record = score_run(load_and_validate_run(self.root / form))
+                self.assertEqual([c.n for c in clients.values()], [3] * len(team))
+                self.assertScores(record, finished_days=3 * len(team), charged_attempts=0)
+
     def test_the_analysis_report_of_an_idle_and_a_trading_run(self):
         """The simulator's own report follows the same formulas and null rules."""
         scripts = {"idle": {"solo": Script()}, "trade": {}}
@@ -762,6 +784,8 @@ class Formulas(Case):
         log.say("operate_memory", turn, A, seq=4)
         log.say("open_store", dict(turn, code="quota_exceeded", charged=False), A, seq=5)
         log.say("open_store", dict(turn, error="No."), A, seq=5)
+        log.say("finish_day", dict(turn, day_finished=True, charged=False), A, seq=6)
+        log.say("finish_day", dict(turn, code="quota_exceeded", charged=False), A, seq=6)
         log.generation(1, 100, 10, 100, 20, cached_tokens=60, reasoning_tokens=4)
         log.generation(2, 200, 20, 200, 20)
         log.generation(3, 300, 30, 300, 110)  # still holds the read of generation 2
@@ -785,6 +809,7 @@ class Formulas(Case):
             productive_calls=1,
             coordination_calls=2,
             refused_calls=2,
+            finished_days=1,
             board_token_overhead_share=(190 + 50) / 1100,
         )
 

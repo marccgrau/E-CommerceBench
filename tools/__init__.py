@@ -17,6 +17,7 @@ from .market_search import MarketSearch
 from .supplier_search import SupplierSearch
 from .ship_orders import ShipOrders
 from .trace_return_sources import TraceReturnSources
+from .finish_day import FinishDay
 
 BASE_TOOLS = frozenset(TOOL_REGISTRY)
 

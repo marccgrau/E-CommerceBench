@@ -8,6 +8,7 @@ DAILY_ACTION_CAP = 20
 NO_TOOL_RETRIES = 2
 NUDGE = (
     "Your last reply had no tool call. Reply with exactly one tool call. "
+    "If you are done for today, call finish_day. "
     "After repeated replies without one, you lose your remaining calls for today."
 )
 

@@ -380,6 +380,8 @@ class EcommerceToolManager:
             args = validate_call(name, schema["parameters"], raw)
             self._current_round = round_
             result, source = tool.invoke(env, **args), name
+            if name == "finish_day":
+                agent.slots_left = 0
             if env.board:
                 pending, env.board.pending = env.board.pending, None
         except ToolInputError as e:
