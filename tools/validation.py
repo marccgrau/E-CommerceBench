@@ -12,7 +12,7 @@ BOUNDS = {  # leaf argument name -> inclusive (low, high)
     "discount_rate": (0.05, 0.50),
     "amount": (0, 1_000_000_000),
     "history_count": (0, 50),
-    "limit": (1, 50),
+    "limit": (0, 50),  # 0 means not given
 }
 TYPES = {
     "string": lambda v: type(v) is str,

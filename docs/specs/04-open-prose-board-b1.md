@@ -253,6 +253,7 @@ Identical schema across `B1`, `B2` and `B3`:
     - `from_id` / `to_id` (when supplied) must match `^b_\d{6}$` with sequence `>= 1`; otherwise `ToolInputError("invalid_argument", ...)`.
     - When both supplied, require `from_seq <= to_seq`; otherwise `ToolInputError("invalid_argument", "from_id must not exceed to_id.")`.
     - `limit` defaults to `20` and is already bounded to `1..50` by `tools/validation.py` `BOUNDS["limit"]`.
+  - **Amended after the first live runs:** GPT models fill in every field, so most reads were rejected. `delta` now ignores `from_id`, `to_id` and `limit`, and `history` treats `""` and `0` as not given. This also replaces the `mode="delta"` with `limit=5` and `limit=0` rejections in T6.
 - Success return (identical envelope across `B1`–`B3`):
 
 ```json

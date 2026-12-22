@@ -493,22 +493,16 @@ class Divisions(DivisionCase):
         env = self.handoff()
         before = deepcopy(vars(self.a))
         rng = env.rng.getstate()
-        for action in ("list", "ship"):
-            for ids in ([1, 2], [2, 1], [2], [1, 123], [123], None):
-                r = self.act(A, call("ship_orders", {"action": action, "shipment_ids": ids}))
-                if ids is None:
-                    self.assertEqual(r["code"], "invalid_argument")
-                else:
-                    self.assertEqual(r["error"], "No matching pending shipments.")
-                    self.assertNotIn("pending_shipments", r)
-                self.assertEqual(vars(self.a), before)
-                self.assertEqual((env.next_batch_id, env.rng.getstate()), (1, rng))
-            empty = self.act(A, call("ship_orders", dict(action=action, shipment_ids=[])))
-            self.assertEqual(
-                empty.get("count", empty.get("error")),
-                0 if action == "list" else "No matching pending shipments.",
-            )
-        for args in ({}, {"shipment_ids": [1, 1]}):
+        for ids in ([1, 2], [2, 1], [2], [1, 123], [123], [], None):
+            r = self.act(A, call("ship_orders", {"action": "ship", "shipment_ids": ids}))
+            if ids is None:
+                self.assertEqual(r["code"], "invalid_argument")
+            else:
+                self.assertEqual(r["error"], "No matching pending shipments.")
+            self.assertEqual(vars(self.a), before)
+            self.assertEqual((env.next_batch_id, env.rng.getstate()), (1, rng))
+        # Listing ignores the IDs: models send [] when they mean all.
+        for args in ({}, {"shipment_ids": []}, {"shipment_ids": [2]}):
             result = self.act(A, call("ship_orders", dict(action="list", **args)))
             self.assertEqual([r["shipment_id"] for r in result["pending_shipments"]], [1])
         self.assertEqual(self.act(A, call())["unshipped_sales_value"], 947.39)

@@ -662,12 +662,10 @@ class TypedBoardTests(TypedBoardCase):
         def seen(result):
             return [e["entry_id"] for e in result["entries"]]
 
-        bad = self.read(D, mode="delta", limit=5)
-        self.assertEqual((bad["code"], bad["charged"]), ("invalid_argument", True))
         page = self.read(D, mode="history", from_id="b_000001", to_id="b_000005", limit=3)
         self.assertEqual((seen(page), page["omitted_count"]), (numbers[2:5], 2))
         self.assertEqual((page["board_mode"], page["cursor_after"]), ("b2", 0))
-        result = self.read(D)
+        result = self.read(D, mode="delta", limit=5)  # delta ignores the limit
         cut = result["omitted_count"]
         self.assertGreater(cut, 0)
         self.assertEqual(seen(result), numbers[cut:])

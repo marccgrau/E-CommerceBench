@@ -8,7 +8,7 @@ class ShipOrders(EcommerceBaseTool):
     def invoke(env, **kwargs):
         action = kwargs.get("action", "ship")
         if action == "list":
-            return env.get_pending_shipments(kwargs.get("shipment_ids"))
+            return env.get_pending_shipments()
         shipment_ids = kwargs.get("shipment_ids")
         speed = kwargs.get("speed", "standard")
         return env.ship_orders(shipment_ids=shipment_ids, speed=speed)
@@ -45,7 +45,7 @@ class ShipOrders(EcommerceBaseTool):
                         },
                         "shipment_ids": {
                             "type": "array",
-                            "description": "Filters both list and ship. Omit to select all your pending shipments. Any unavailable ID rejects the entire request.",
+                            "description": "Optional list of shipment_id integers to ship. If omitted, ALL your pending shipments are shipped. Any unavailable ID rejects the entire request.",
                             "items": {"type": "integer"},
                         },
                         "speed": {
