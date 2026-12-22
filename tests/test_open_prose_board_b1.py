@@ -60,7 +60,7 @@ class BoardTests(DivisionCase):
             self.assertIn(M_FORM_BOARD["b1"], req["messages"][0]["content"])
             self.assertNotIn("There is no board", req["messages"][0]["content"])
             self.assertEqual({t["name"] for t in req["tools"]}, BASE_TOOLS | BOARD_TOOLS)
-            self.assertEqual(len(req["tools"]), 19)
+            self.assertEqual(len(req["tools"]), 20)
             return [call()]
 
         for client in scripts.values():
@@ -91,7 +91,7 @@ class BoardTests(DivisionCase):
                 meta["board_limits"],
                 dict(entry_max_chars=2000, entry_max_serialized=4096, read_envelope_chars=32768),
             )
-            self.assertEqual([len(a["allowed_tools"]) for a in meta["agents"]], [19] * 4)
+            self.assertEqual([len(a["allowed_tools"]) for a in meta["agents"]], [20] * 4)
             self.assertEqual(self.events(i), [])
 
         nowhere = self.root / "nowhere"

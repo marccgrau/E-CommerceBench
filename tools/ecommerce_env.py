@@ -27,7 +27,7 @@ U_FORM_ROSTER = (
     ("buyer", "procurement_buyer"),
     ("controller", "treasury_controller"),
 )
-_TEAM_TOOLS = {"operate_memory", "board_post", "board_read"}
+_TEAM_TOOLS = {"operate_memory", "board_post", "board_read", "finish_day"}
 U_FORM_ROLE_TOOLS = {
     "store_operator": frozenset(
         {

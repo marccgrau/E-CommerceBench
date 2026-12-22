@@ -457,7 +457,8 @@ BENCHMARK_MODEL=gemini-3.5-flash bash run.sh                         # one year,
 
 Solo and teams share a daily cap of 20 tool calls. The coordinator rotates
 the first agent each morning, runs one action per turn and advances the day
-once everyone has used or forfeited their share. Rejected calls count.
+once everyone has used or forfeited their share, or ended their own day early
+with the free tool `finish_day`. Rejected calls count.
 Only the first call in a reply can run. A chatbox call takes one `uid` and at
 most one negotiation for one SKU. Results under this clock are not comparable
 with the original leaderboard.
@@ -574,7 +575,7 @@ or had a replaced reply, and names each problem. A ratio without a denominator i
 agent/            turn-based agent loop, LLM client, provider presets, prompts
 context_manager/  token-counted context editing for episodes that overflow
 board/            shared team board: entries, typed schema, write gate, read cursors, audit ledger
-tools/            the 17 base tools the agent acts through, plus two for the board
+tools/            the 18 base tools the agent acts through, plus two for the board
   opponent/       negotiation: kernel, per-(supplier,SKU) instances, fraud, metrics
 data/             products, suppliers, categories, events, promotions
 evaluation/       scoring, Stage 0 and matrix launchers, plotting and log extraction

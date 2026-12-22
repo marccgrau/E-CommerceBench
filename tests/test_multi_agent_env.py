@@ -14,7 +14,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 import run
-from agent.coordinator import AgentInstance, run_episode
+from agent.coordinator import NUDGE, AgentInstance, run_episode
 from agent.ecommerce_agent import (
     EcommerceBenchAgent,
     resolve_model_config,
@@ -233,6 +233,50 @@ class EpisodeTests(unittest.TestCase):
         self.assertEqual([r["generation_seq"] for r in usage], list(range(1, 27)))
         self.assertEqual(sum(not r["call_ids"] for r in usage), 6)
         self.assertTrue(all(r["cost_usd"] is None and r["prompt_tokens"] == 3 for r in usage))
+
+    def test_finish_day_ends_only_the_callers_day(self):
+        done = [call("finish_day")]
+        clients = {"a": Script(lambda i, req: [call()] if i % 2 else done), "b": Script()}
+        roster = [{"agent_id": k, "agent_role": "manager"} for k in clients]
+        res = self.play(clients, {"agents": roster, "agent_info": {"max_day": 2}})
+        self.assertEqual((res["termination_reason"], res["final_day"]), ("max_days_reached", 2))
+        self.assertEqual([c.n for c in clients.values()], [4, 20])
+        messages = self.log("messages")
+        tools = [m for m in messages if m["role"] == "tool"]
+        self.assertEqual("".join(m["agent_id"] for m in tools), "abab" + "b" * 8 + "baba" + "b" * 8)
+        ends = [r for r in map(json.loads, (m["content"] for m in tools)) if "day_finished" in r]
+        self.assertEqual([(r["charged"], r["turn"]["slots_left"]) for r in ends], [(False, 0)] * 2)
+        self.assertFalse([m for m in messages if m.get("_event") == "day_forfeited"])
+
+    def test_finish_day_changes_nothing_in_the_shop(self):
+        m = self.manager()
+        a, env = self.agent(), m.env
+        before = env.get_balance(), env.current_time, env.day_count, env.rng.getstate()
+        result = json.loads(m.dispatch(a, call("finish_day"), 1))
+        self.assertTrue(result["day_finished"])
+        self.assertEqual(
+            before, (env.get_balance(), env.current_time, env.day_count, env.rng.getstate())
+        )
+
+    def test_the_agent_is_told_it_may_finish(self):
+        self.play()
+        self.assertIn("finish_day", self.log("messages")[0]["content"])
+        self.assertIn("finish_day", NUDGE)
+
+    def test_finish_day_in_a_longer_reply(self):
+        late = [call(), call("finish_day")]
+        early = [call("finish_day"), call("open_store", OPEN)]
+        self.play({"solo": Script(lambda i, req: late if i == 1 else early)})
+        results = [json.loads(m["content"]) for m in self.log("messages") if m["role"] == "tool"]
+        self.assertEqual(
+            [(r.get("code"), r.get("charged"), r["turn"]["slots_left"]) for r in results],
+            [
+                (None, None, 19),
+                ("sibling_denied", True, 18),
+                (None, False, 0),
+                ("quota_exceeded", False, 0),
+            ],
+        )
 
     def test_reply_limit_also_bounds_nudges(self):
         res = self.play({"solo": Script(lambda i, req: [])}, {"agent_info": {"max_turn": 2}})
@@ -588,6 +632,7 @@ class ValidationTests(unittest.TestCase):
             "chatbox": {"uid": METRO, "content": "Hi"},
             "operate_memory": {"action": "list"},
             "trace_return_sources": {},
+            "finish_day": {},
         }
         self.assertEqual(set(valid), BASE_TOOLS)
         for name, args in valid.items():

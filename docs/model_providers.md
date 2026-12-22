@@ -110,8 +110,9 @@ and supplier credentials set.
 Each agent has a private context, client and memos. Everyone sees the same
 daily briefing and shares the business. IDs must be unique. Choose a roster
 size that divides 20 evenly. Omitting `agents` runs Solo. Omitting
-`allowed_tools` permits all 17 base tools. The runner checks permissions on
-every call and ignores legacy `tool_schemas`.
+`allowed_tools` permits all 18 base tools. A list must name `finish_day` to let
+the agent end its day early. The runner checks permissions on every call and
+ignores legacy `tool_schemas`.
 
 The job's `agent_info` fields override CLI defaults individually, except
 for an explicit `--seed`. An agent inherits `--model` unless it specifies

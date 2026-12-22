@@ -215,7 +215,8 @@ def score_run(run):
             # One checkpoint at two efforts is two families.
             model=f"{model} ({first['effort']})" if first["effort"] else model,
             settings={k: first[k] for k in ("provider", "effort", "thinking", "temperature")}
-            | {k: meta[k] for k in ("npc", "max_token_capacity")},
+            | {k: meta[k] for k in ("npc", "max_token_capacity")}
+            | {"finish_day": "finish_day" in first["allowed_tools"]},
             termination_reason=meta["termination_reason"],
             final_day=meta["final_day"],
             **_wealth(run),
@@ -298,6 +299,7 @@ def _efficiency(run):
             kind = "coordination" if name in COORDINATION_TOOLS else "productive"
             calls["refused" if refused(result) else kind] += 1
     charged = sum(calls.values())
+    finished = sum(name == "finish_day" and not refused(r) for name, r in run.results)
     gain = run.meta["final_total_assets"] - run.meta["initial_balance"]
     tokens = both(agent)
     # What was sent: input_tokens_counted and board_tokens_counted are taken after compaction.
@@ -328,6 +330,7 @@ def _efficiency(run):
         gain_per_tool_call=ratio(gain, charged),
         charged_attempts=charged,
         **{f"{kind}_calls": calls[kind] for kind in ("productive", "coordination", "refused")},
+        finished_days=finished,  # agent-days, so up to four a day in a team
         board_token_overhead_share=overhead,
     )
 

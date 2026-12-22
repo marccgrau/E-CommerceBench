@@ -294,7 +294,7 @@ class Divisions(DivisionCase):
                 self.assertNotIn("up to 4", prompt)
                 self.assertIn("There is no board", prompt)
                 self.assertEqual({t["name"] for t in req["tools"]}, BASE_TOOLS)
-                self.assertEqual(len(req["tools"]), 17)
+                self.assertEqual(len(req["tools"]), 18)
                 seen.add(key)
                 return [call()]
 
