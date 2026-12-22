@@ -450,6 +450,7 @@ python run.py --model gemini-3.5-flash --runs 5                      # 5 paralle
 python run.py --model claude-opus-4-8 --org-form m-form --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form m-form --board-mode b1 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form u-form --board-mode b1 --seed 7 --max-days 10
+python run.py --model claude-opus-4-8 --org-form u-form --board-mode b2 --seed 7 --max-days 10
 BENCHMARK_MODEL=gemini-3.5-flash BENCHMARK_MAX_LLM_CALLS=22000 bash run.sh
 ```
 
@@ -495,6 +496,14 @@ failed check puts the negotiation back at the agreed price. Products from an
 unpaid VIP supplier wait for that supplier's fee. The analysis file lists every
 proposal and its outcome in `payment_proposals`.
 
+`--board-mode b2` gives either team a [typed board](docs/specs/06-typed-schema-board-b2.md)
+instead of a prose one. A post is one of five records: `fact`, `fail` (an order
+that arrived short), `restock_request` (Store Operators only), `order_proposal`
+or `decision`. Prose, unknown fields and out-of-range values are refused.
+`evidence_id` can cite an `obs_id`, but only its format is checked, so a
+well-formed claim that is wrong still gets posted. Reads work as in B1, and no
+post can create, approve or pay a hold in the payment queue.
+
 Use [a job file](docs/model_providers.md#multi-agent-jobs) to set roles,
 models and tool access. `--seed` overrides the job seed (default 20260122).
 Run `i` adds `i` to that seed. `--max-turns` optionally limits replies across
@@ -508,7 +517,7 @@ for each session. Balance files distinguish daily `close` from `post_freeze` and
 in metadata because insolvency can occur on the last day.
 
 Run the offline tests with
-`python -m unittest tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
+`python -m unittest tests.test_typed_schema_board_b2 tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
 
 Analysis of a finished run:
 
@@ -522,7 +531,7 @@ python evaluation/extract_chatbox.py log/<session>/trajectories/run_0_messages.j
 ```
 agent/            turn-based agent loop, LLM client, provider presets, prompts
 context_manager/  token-counted context editing for episodes that overflow
-board/            shared team board: entries, read cursors, audit ledger
+board/            shared team board: entries, typed schema, read cursors, audit ledger
 tools/            the 17 base tools the agent acts through, plus two for the board
   opponent/       negotiation: kernel, per-(supplier,SKU) instances, fraud, metrics
 data/             products, suppliers, categories, events, promotions

@@ -74,7 +74,7 @@ def check(schema, value, path):
     if kind == "array":
         for i, item in enumerate(value):
             check(schema["items"], item, f"{path}[{i}]")
-    if kind == "object":
+    if kind == "object" and "properties" in schema:  # board/schema.py checks a typed payload
         props, required = schema["properties"], schema.get("required", [])
         for key in value:
             if key not in props:
@@ -139,8 +139,9 @@ def validate_call(name, parameters, raw):
             raise ToolInputError(
                 "fan_out_rejected", "chatbox takes exactly one recipient in 'uid'."
             )
-    if name == "board_post" and type(args.get("content")) is str and not args["content"].strip():
-        raise ToolInputError("empty_content", "Board post content must not be empty.")
+    if name == "board_post" and "content" in parameters["properties"]:
+        if type(args.get("content")) is str and not args["content"].strip():
+            raise ToolInputError("empty_content", "Board post content must not be empty.")
     check(parameters, args, name)
     if name == "decide_payment" and not PENDING_ID.fullmatch(args["pending_id"]):
         raise ToolInputError("invalid_argument", "pending_id must look like 'pay_000001'.")

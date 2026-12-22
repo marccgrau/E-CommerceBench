@@ -274,7 +274,7 @@ class Divisions(DivisionCase):
                 offline(runner, {"agents": roster})
         for change in [
             dict(org_form="u-form"),
-            dict(board_mode="b2"),
+            dict(board_mode="b9"),
             *(dict(initial_balance=x) for x in (False, 0, -1, math.nan, math.inf)),
         ]:
             with self.assertRaises(ValueError):
