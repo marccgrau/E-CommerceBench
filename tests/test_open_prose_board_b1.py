@@ -264,13 +264,10 @@ class BoardTests(DivisionCase):
         self.assertEqual((seen(own), event["delivered_entry_ids"]), (ids(6, 7, 8), ids(6, 7, 8)))
         self.assertEqual(event["peer_delivered_entry_ids"], ids(6, 8))
         bad = [
-            dict(mode="delta", limit=5),
-            dict(limit=5),
             dict(mode="history", from_id="bad"),
             dict(mode="history", from_id="b_000000"),
             dict(mode="history", from_id="b_000001\n"),
             dict(mode="history", from_id="b_000005", to_id="b_000002"),
-            dict(mode="history", limit=0),
             dict(mode="history", limit=51),
             dict(mode="all"),
             dict(page=2),
@@ -283,8 +280,14 @@ class BoardTests(DivisionCase):
         self.assertEqual([e["event"] for e in rejected], ["read_rejected"] * len(bad))
         self.assertEqual([e["mode"] for e in rejected][-3:], ["history", None, "delta"])
         self.assertEqual({(e["cursor_before"], e["cursor_after"]) for e in rejected}, {(2, 2)})
-        last = self.read(D)
+        # GPT fills in every field, so empty values count as not given and delta ignores them all.
+        filler = dict(from_id="", to_id="", limit=0)
+        everything = self.read(D, mode="history", **filler)
+        self.assertEqual((seen(everything), self.board.cursor_for(D)), (ids(*range(1, 9)), 2))
+        last = self.read(D, mode="delta", **dict(filler, limit=1))
         self.assertEqual((seen(last), last["cursor_before"]), (ids(*range(3, 9)), 2))
+        again = self.read(D, mode="delta", **dict(filler, from_id="b_000001"))
+        self.assertEqual((again["entries"], again["cursor_after"]), ([], 8))
 
     def test_failed_delivery_recovers_on_the_next_read(self):
         self.make()

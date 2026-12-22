@@ -1,7 +1,6 @@
 from typing import Any, Dict
 
 from .base_ecommerce_tool import EcommerceBaseTool, register_tool
-from .validation import ToolInputError
 
 
 @register_tool("board_read")
@@ -10,12 +9,10 @@ class BoardRead(EcommerceBaseTool):
     def invoke(env, mode: str = "delta", **window) -> Dict[str, Any]:
         reader = {"agent_id": env.actor, "agent_role": env.actor_role}
         if mode == "history":
+            # Models that fill in every field send "" or 0 when they mean "not given".
+            window = {k: v for k, v in window.items() if v}
             result, pending = env.board.prepare_history_read(**reader, **window)
-        elif window:
-            raise ToolInputError(
-                "invalid_argument", "from_id, to_id, and limit are only valid in history mode."
-            )
-        else:
+        else:  # delta has no window, so one that is sent anyway is ignored
             result, pending = env.board.prepare_delta_read(**reader)
         env.board.pending = pending  # the dispatcher commits it once delivery succeeds
         return result
