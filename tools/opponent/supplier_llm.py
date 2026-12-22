@@ -111,8 +111,11 @@ class SupplierLLM:
                     self.log_usage(None, None, "error")
                     raise
                 time.sleep(60)
-        self.log_usage(completion.model, getattr(completion, "usage", None), choice.finish_reason)
-        return choice.message.content or ""
+        text = choice.message.content or ""
+        # The caller answers an empty reply with a stock phrase, just as it does an outage.
+        finish = choice.finish_reason if _strip_json_block(text).strip() else "error"
+        self.log_usage(completion.model, getattr(completion, "usage", None), finish)
+        return text
 
 
 def build_kernel_decision_section(kernel_responses: List[Dict]) -> str:

@@ -5,7 +5,7 @@ from tools.operate_memory import AUTO_DRAFT_SLOT_TITLE, MAX_MEMO_COUNT
 from tools.payment_queue import UNRESOLVED
 from tools.validation import ToolInputError
 
-from .schema import FIELD_TO_SOURCE
+from .schema import FACT_FIELDS, FIELD_TO_SOURCE
 
 DRAFT_MAX_CHARS = 4_096
 PROVENANCE_ERROR_CODES = frozenset(
@@ -120,6 +120,28 @@ def verify_b3_provenance(
             "Pending payment is no longer unresolved; "
             "post a fact with temporal='historical' if referencing past terms.",
         )
+
+
+def live_state(env, payload):
+    """The audit field with what a `current` fact is about as it stands now. Agents never see it.
+
+    A balance is that of the account its scope names. Stock and returns are the caller's own.
+    Quotes, receipts and payment holds need no field, because other logs hold every one of them.
+    """
+    if not payload or payload.get("temporal") != "current":
+        return {}
+    kind, sku_id = payload["source_kind"], payload.get("sku_id")
+    if kind == "balance":
+        account = env.accounts.get(payload["scope"])
+        row = env.get_balance(account=account) if account else {}
+    elif kind == "warehouse":
+        row = env.get_warehouse()["items"].get(sku_id, {"quantity": 0})
+    elif kind == "return_trace":
+        nothing = dict(total_units_delivered=0, units_sold=0, units_returned=0)
+        (row,) = env.trace_return_sources(sku_id).get("products", [nothing])
+    else:
+        return {}
+    return {"live_state": {field: row.get(field) for field in FACT_FIELDS[kind]}}
 
 
 def stash_rejected_draft(

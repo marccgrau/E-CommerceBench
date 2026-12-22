@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional
 from agent.observations import dumps
 from tools.validation import ToolInputError
 
-from .gate import ProvenanceError, stash_rejected_draft, verify_b3_provenance
+from .gate import ProvenanceError, live_state, stash_rejected_draft, verify_b3_provenance
 from .schema import ENTRY_TYPES, validate_b2_post
 
 logger = logging.getLogger(__name__)
@@ -124,6 +124,7 @@ class BoardStore:
                 f"Serialized board entry exceeds {BOARD_ENTRY_MAX_SERIALIZED} characters.",
                 serialized_chars=size,
             )
+        live = live_state(self._env, fields.get("payload"))
         if self.mode == "b3":
             try:
                 verify_b3_provenance(
@@ -134,7 +135,7 @@ class BoardStore:
                     **fields,
                 )
             except ProvenanceError as e:
-                return self._refuse(e, author_id, agent_role, at, size, fields)
+                return self._refuse(e, author_id, agent_role, at, size, fields, live)
         self._entries.append(entry)
         chars = {} if entry.content is None else {"content_chars": len(entry.content)}
         self._audit(
@@ -147,6 +148,7 @@ class BoardStore:
             serialized_chars=size,
             **chars,
             **fields,
+            **live,
         )
         return {
             "success": True,
@@ -157,7 +159,7 @@ class BoardStore:
             **chars,
         }
 
-    def _refuse(self, e, author_id, agent_role, at, size, fields):
+    def _refuse(self, e, author_id, agent_role, at, size, fields, live):
         """Stash an unproven B3 post with its author and return the error for the call."""
         rejection = {"code": e.code, "reason": str(e)}
         stash = stash_rejected_draft(
@@ -181,6 +183,7 @@ class BoardStore:
             stashed=True,
             **stash,
             **fields,
+            **live,
         )
         self._audit(
             "draft_stashed",

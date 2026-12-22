@@ -6,9 +6,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # ============================================================
 # Configuration (override via env vars or command-line args)
 # ============================================================
-MODEL="${BENCHMARK_MODEL:-gpt-5}"
+MODEL="${BENCHMARK_MODEL:-gemini-3.5-flash}"
 MAX_DAYS="${BENCHMARK_MAX_DAYS:-365}"
-MAX_TURNS="${BENCHMARK_MAX_LLM_CALLS:-4000}"
+MAX_TURNS="${BENCHMARK_MAX_LLM_CALLS:-22000}"  # a full year needs over 7300
 RUNS="${BENCHMARK_RUNS:-1}"
 BASE_LOG_DIR="${BENCHMARK_LOG_DIR:-${SCRIPT_DIR}/log}"
 PLOT_INTERVAL="${BENCHMARK_PLOT_INTERVAL:-180}"
@@ -19,7 +19,7 @@ export API_MAX_RETRIES="${API_MAX_RETRIES:-100}"
 # ---- Create session directory ----
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 SAFE_MODEL="$(echo "${MODEL}" | sed 's/[^a-zA-Z0-9._-]/_/g')"
-SESSION_DIR="${BASE_LOG_DIR}/${TIMESTAMP}_${SAFE_MODEL}"
+SESSION_DIR="${BASE_LOG_DIR}/${TIMESTAMP}_$$_${SAFE_MODEL}"  # two runs can start in one second
 mkdir -p "${SESSION_DIR}"
 
 # ============================================================
@@ -35,6 +35,7 @@ echo "GPT Base URL:   ${GPT_BASE_URL:-}"
 echo "========================"
 
 # ---- Start background plotting ----
+# Only a preview. It can meet a file that is still being written, so it may fail.
 (
     while true; do
         sleep "${PLOT_INTERVAL}"
@@ -59,8 +60,9 @@ RUN_PID=""
 cleanup() {
     trap - INT TERM EXIT
     [ -n "${RUN_PID}" ] && kill "${RUN_PID}" 2>/dev/null || true
-    kill "${PLOT_PID}" 2>/dev/null || true
+    # The child first: once the loop is gone, its child has another parent and is not found.
     pkill -P "${PLOT_PID}" 2>/dev/null || true   # the sleep/plot child the loop is in
+    kill "${PLOT_PID}" 2>/dev/null || true
     wait 2>/dev/null || true
 }
 trap cleanup INT TERM EXIT
@@ -78,7 +80,8 @@ wait "${RUN_PID}"
 # ---- Final plot after run completes ----
 # Reuse the live plot's name so the complete (all-runs-finished) figure
 # overwrites the last stale background snapshot instead of leaving a second file.
+# Unlike the preview, a failure here is the exit code of this script.
 python "${SCRIPT_DIR}/evaluation/plot_daily_balance.py" \
     "${SESSION_DIR}"/balance/run_*_daily_balance.csv \
     --output-dir "${SESSION_DIR}/plots" \
-    --overlay-name "${SAFE_MODEL}_${TIMESTAMP}" 2>/dev/null || true
+    --overlay-name "${SAFE_MODEL}_${TIMESTAMP}"

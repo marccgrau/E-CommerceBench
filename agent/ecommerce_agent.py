@@ -77,6 +77,7 @@ class EcommerceBenchAgent:
         seed=None,
         org_form="solo",
         board_mode="none",
+        plot_negotiations=False,
     ):
         self.model = model
         self.max_tokens = max_tokens
@@ -95,6 +96,7 @@ class EcommerceBenchAgent:
             daily_fee=daily_fee,
             max_day=max_day,
             max_token_capacity=max_token_capacity,
+            plot_negotiations=plot_negotiations,
         )
 
     def _agents(self, job, clients, count_tokens):
