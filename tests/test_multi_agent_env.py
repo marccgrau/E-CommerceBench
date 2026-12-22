@@ -604,6 +604,8 @@ class ValidationTests(unittest.TestCase):
         for name, args in [
             ("close_store", {"store_id": "s", "liquidate": "false"}),
             ("ship_orders", {"action": "LIST"}),
+            ("board_read", {"mode": "all"}),
+            ("board_read", {"mode": "history", "limit": 51}),
             ("ship_orders", {"shipment_ids": [True]}),
             ("join_promotion", {"store_id": "s", "event_name": "x", "discount_rate": 0.6}),
             ("set_prices", {"store_id": "s", "prices": [{"product_id": SKU, "price": 0}]}),
@@ -736,7 +738,7 @@ class ProviderTests(unittest.TestCase):
             "content": "hi",
             "tool_calls": [bad],
             "reasoning_items": [{"type": "reasoning"}],
-            "extra": "private",
+            "extra": "leaked",
             "generation_seq": 42,
         }
         history = [
@@ -757,7 +759,7 @@ class ProviderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 client.build_request([*history, SYSTEM], [])
             body = client.build_request(history, ECOMMERCE_TOOL_SCHEMAS).body
-            self.assertNotRegex(json.dumps(body), "private|generation_seq")
+            self.assertNotRegex(json.dumps(body), "leaked|generation_seq")
             if api == "chat":
                 replay = body["messages"][2]["tool_calls"][0]
                 self.assertEqual(replay["extra_content"], signature)

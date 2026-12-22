@@ -7,7 +7,13 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Dict
 
-from tools import TOOL_REGISTRY, ecommerce_tool_map
+from board import (
+    BOARD_ENTRY_MAX_CHARS,
+    BOARD_ENTRY_MAX_SERIALIZED,
+    BOARD_READ_ENVELOPE_CHARS,
+    BoardStore,
+)
+from tools import BOARD_TOOLS, TOOL_REGISTRY, ecommerce_tool_map, tool_schema
 from tools.ecommerce_env import EcommerceEnv
 from tools.opponent.supplier_llm import SupplierLLM
 from tools.validation import ToolInputError, validate_call
@@ -25,6 +31,8 @@ BRIEFING_FIELDS = (
     "returns_processed",
     "settled_to_wallet",
 )
+# Scheduler and permission refusals. They stay in the message log, not the board ledger.
+CONTROL_CODES = ("episode_ended", "quota_exceeded", "sibling_denied", "tool_not_allowed")
 _SUMMARY_LOCK = Lock()
 
 
@@ -36,8 +44,7 @@ class EcommerceToolManager:
         self = cls()
         self.job = job
         info = job["agent_info"]
-        if info.get("board_mode", "none") != "none":
-            raise ValueError("Only board_mode=none is supported")
+        board_mode = info.get("board_mode", "none")
         self.env = EcommerceEnv(
             initial_balance=info.get("initial_balance", 100000.0),
             store_daily_rent=info.get("daily_fee", 50.0),
@@ -74,6 +81,10 @@ class EcommerceToolManager:
             self._messages_log_fp = create("trajectories", "messages.jsonl")
             self._usage_fp = create("trajectories", "usage.jsonl")
             self.registry = ObservationRegistry(create("trajectories", "observations.jsonl"))
+            if board_mode != "none":
+                self.env.board = BoardStore(
+                    board_mode, audit_fp=create("trajectories", "board.jsonl")
+                )
             self._metadata_fp = create("metrics", "metadata.json")
             self._analysis_fp = create("metrics", "analysis.json")
             self._negotiation_fp = create("metrics", "negotiation_metrics.json")
@@ -140,15 +151,23 @@ class EcommerceToolManager:
             for k in ("run_index", "seed", "max_day", "initial_balance")
         }
         env = self.env
+        board_mode = env.board.mode if env.board else "none"
         cell = (
-            "M-Form × No-Board"
+            f"M-Form × {board_mode.upper() if env.board else 'No-Board'}"
             if env.org_form == "m-form"
             else (None if "agents" in self.job else "Solo")
         )
         models = {agent.model_cfg["model_name"] for agent in agents}
         meta.update(
             org_form=env.org_form,
-            board_mode="none",
+            board_mode=board_mode,
+            board_limits={
+                "entry_max_chars": BOARD_ENTRY_MAX_CHARS,
+                "entry_max_serialized": BOARD_ENTRY_MAX_SERIALIZED,
+                "read_envelope_chars": BOARD_READ_ENVELOPE_CHARS,
+            }
+            if env.board
+            else None,
             cell=cell,
             horizon=env.max_day,
             slots_per_agent=action_cap // len(agents),
@@ -288,12 +307,19 @@ class EcommerceToolManager:
         env = self.env
         self.sequence += 1
         env.actor, env.actor_role, env.sequence = agent.agent_id, agent.agent_role, self.sequence
+        env.call_at = at = {
+            "day": self.day,
+            "round_": round_,
+            "sim_time": env.current_time.strftime("%Y-%m-%d %H:%M"),
+            "sequence": self.sequence,
+            "call_id": call["id"],
+        }
         if env.account.frozen:
             agent.slots_left = 0
         charged = agent.slots_left > 0 and not env.is_done
         if charged:
             agent.slots_left -= 1
-        source = None
+        source = pending = None
         try:
             if env.is_done:
                 raise ToolInputError("episode_ended", "The simulation has ended.")
@@ -314,11 +340,25 @@ class EcommerceToolManager:
                     "Your reply hit the output limit, so this call may be incomplete.",
                 )
             tool = self._ecommerce_tool_map[name]
-            args = validate_call(name, tool.get_info()["function"]["parameters"], raw)
+            schema = tool_schema(name, env.board.mode if env.board else "none")
+            args = validate_call(name, schema["parameters"], raw)
             self._current_round = round_
             result, source = tool.invoke(env, **args), name
+            if env.board:
+                pending, env.board.pending = env.board.pending, None
         except ToolInputError as e:
             result = {"error": str(e), "code": e.code, "charged": charged}
+            if env.board and name in BOARD_TOOLS and e.code not in CONTROL_CODES:
+                env.board.log_rejection(
+                    kind=name.removeprefix("board_"),
+                    agent_id=agent.agent_id,
+                    agent_role=agent.agent_role,
+                    code=e.code,
+                    reason=str(e),
+                    raw=raw,
+                    details=e.details,
+                    **at,
+                )
         turn = {
             "day": self.day,
             "round": round_,
@@ -327,16 +367,24 @@ class EcommerceToolManager:
         }
         result = {"turn": turn, **result}
         result.setdefault("current_time", env.current_time.strftime("%Y-%m-%d %H:%M"))
-        text = self.registry.deliver(
-            source,
-            result,
-            viewers=[agent.agent_id],
-            day=self.day,
-            round_=round_,
-            sequence=self.sequence,
-        )
-        self._write_output_log(f"[TOOL_CALL] {agent.agent_id} {name} args={raw}")
-        self._write_output_log(f"[TOOL_RESP] {name} resp={text}")
+        try:
+            text = self.registry.deliver(
+                source,
+                result,
+                viewers=[agent.agent_id],
+                day=self.day,
+                round_=round_,
+                sequence=self.sequence,
+            )
+            self._write_output_log(f"[TOOL_CALL] {agent.agent_id} {name} args={raw}")
+            self._write_output_log(f"[TOOL_RESP] {name} resp={text}")
+            if pending:
+                env.board.commit_delivery(pending, **at)
+        except Exception as e:
+            if pending:
+                reason = f"{type(e).__name__}: {e}"
+                env.board.record_failed_delivery(pending, reason=reason, **at)
+            raise
         return text
 
     @staticmethod

@@ -12,6 +12,7 @@ BOUNDS = {  # leaf argument name -> inclusive (low, high)
     "discount_rate": (0.05, 0.50),
     "amount": (0, 1_000_000_000),
     "history_count": (0, 50),
+    "limit": (1, 50),
 }
 TYPES = {
     "string": lambda v: type(v) is str,
@@ -42,9 +43,10 @@ LINE_SCHEMAS = {
 
 
 class ToolInputError(ValueError):
-    def __init__(self, code, message):
+    def __init__(self, code, message, **details):
         super().__init__(message)
         self.code = code
+        self.details = details  # extra audit fields, not shown to the agent
 
 
 def _constant(token):
@@ -118,6 +120,7 @@ def validate_call(name, parameters, raw):
     """Parse and check one call. Returns the arguments or raises ToolInputError."""
     try:
         args = json.loads(raw, parse_constant=_constant)
+        json.dumps(args, ensure_ascii=False).encode()  # a lone surrogate would break the logs
     except (TypeError, ValueError, RecursionError) as e:
         raise ToolInputError(
             "invalid_json",
@@ -135,6 +138,8 @@ def validate_call(name, parameters, raw):
             raise ToolInputError(
                 "fan_out_rejected", "chatbox takes exactly one recipient in 'uid'."
             )
+    if name == "board_post" and type(args.get("content")) is str and not args["content"].strip():
+        raise ToolInputError("empty_content", "Board post content must not be empty.")
     check(parameters, args, name)
     if name == "chatbox":
         parse_negotiation(args["content"])

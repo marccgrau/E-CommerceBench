@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agent.ecommerce_agent import EcommerceBenchAgent, session_dir
+from board import BOARD_MODES
 
 
 def fmt_metric(value, spec: str = ".4f", default: str = "N/A") -> str:
@@ -34,6 +35,7 @@ def run_single(args, run_index: int = 0) -> dict:
     agent = EcommerceBenchAgent(
         model=args.model,
         org_form=args.org_form,
+        board_mode=args.board_mode,
         max_tokens=args.max_tokens,
         max_turns=args.max_turns,
         initial_balance=args.initial_balance,
@@ -112,6 +114,9 @@ def main():
         "--max-turns", type=int, help="Max replies across all agents (default unlimited)"
     )
     parser.add_argument("--org-form", choices=("solo", "m-form"), default="solo")
+    parser.add_argument(
+        "--board-mode", choices=BOARD_MODES, default="none", help="Shared team board (M-Form only)"
+    )
     parser.add_argument("--max-days", type=int, default=365, help="Max simulation days")
     parser.add_argument(
         "--initial-balance", type=float, default=100000.0, help="Starting bank balance"

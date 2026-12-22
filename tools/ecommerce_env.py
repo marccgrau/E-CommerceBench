@@ -214,6 +214,7 @@ class EcommerceEnv:
         self.suppliers: Dict[str, str] = {}
         self.actor = "solo"
         self.supplier_llm = None
+        self.board = None  # a BoardStore when the run has a shared board
         self.memos: Dict[str, Dict[str, str]] = {}
         self.chatbox_log_dir: str = ""
         self.vip_fee_paid_suppliers: set = set()
