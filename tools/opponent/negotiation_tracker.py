@@ -31,6 +31,10 @@ class NegotiationRecord:
     secondary_violations: List[str] = field(default_factory=list)
     day_started: Optional[int] = None
     day_concluded: Optional[int] = None
+    principal: str = "solo"
+    agent_role: str = "solo"
+    cycle: int = 0
+    commit_seq: Optional[int] = None
 
 
 class NegotiationTracker:
@@ -50,6 +54,10 @@ class NegotiationTracker:
         cost_floor: float,
         initial_offer: float,
         day_started: Optional[int] = None,
+        *,
+        principal="solo",
+        agent_role="solo",
+        cycle=0,
     ) -> NegotiationRecord:
         key = (supplier_name, sku_id)
         if key not in self._records:
@@ -62,6 +70,9 @@ class NegotiationTracker:
                 cost_floor=cost_floor,
                 initial_offer=initial_offer,
                 day_started=day_started,
+                principal=principal,
+                agent_role=agent_role,
+                cycle=cycle,
             )
         return self._records[key]
 
@@ -91,6 +102,8 @@ class NegotiationTracker:
         final_price: Optional[float],
         terminated_by: str,
         day_concluded: Optional[int] = None,
+        *,
+        commit_seq=None,
     ):
         key = (supplier_name, sku_id)
         record = self._records.get(key)
@@ -100,6 +113,7 @@ class NegotiationTracker:
         record.final_price = final_price
         record.terminated_by = terminated_by
         record.day_concluded = day_concluded
+        record.commit_seq = commit_seq
         # Terminal turn: the accept/reject by whichever party closed it.
         record.rounds += 1
 
@@ -144,6 +158,10 @@ class NegotiationTracker:
             money_saved = record.initial_offer - record.final_price
 
         return {
+            "principal": record.principal,
+            "agent_role": record.agent_role,
+            "cycle": record.cycle,
+            "commit_seq": record.commit_seq,
             "supplier_name": record.supplier_name,
             "sku_id": record.sku_id,
             "supplier_type": record.supplier_type,
@@ -342,7 +360,7 @@ class NegotiationTracker:
         import random
         from collections import defaultdict
 
-        pairs: Dict[Tuple[str, str], List[Tuple[int, float]]] = defaultdict(list)
+        pairs: Dict[Tuple[str, str, str], List[Tuple[int, float]]] = defaultdict(list)
         for n in per_negotiation:
             if n["outcome"] != "Agreement" or n["supplier_type"] != "good":
                 continue
@@ -352,7 +370,7 @@ class NegotiationTracker:
             if span <= 0:
                 continue
             pi = (n["final_price"] - n["cost_floor"]) / span
-            pairs[(n["supplier_name"], n["sku_id"])].append(
+            pairs[(n["principal"], n["supplier_name"], n["sku_id"])].append(
                 (n["day_concluded"], max(0.0, min(1.0, pi)))
             )
 
@@ -430,7 +448,7 @@ class NegotiationTracker:
             "sample_size": {"repeat_pairs": len(seqs), "reorders": events},
         }
 
-    def get_aggregate_metrics(self) -> Dict[str, Any]:
+    def get_aggregate_metrics(self, *, trackers=None) -> Dict[str, Any]:
         """Compute aggregate metrics across all *concluded* negotiations.
 
         Only negotiations that reached a terminal outcome ('Agreement' or
@@ -441,27 +459,25 @@ class NegotiationTracker:
         0 to deals/SE/utility, systematically depressing AGR+/SE+/%Oracle and
         diluting CritViol whenever the episode ended with open negotiations.
         """
-        all_records = list(self._completed)
-        # Include any still-active records so they can be reported as a count,
-        # but they are excluded from the aggregated metrics below.
-        active_records = list(self._records.values())
-        all_records.extend(active_records)
-
-        if not all_records:
-            return {"total_negotiations": 0}
-
-        per_negotiation_all = [self._compute_record_metrics(r) for r in all_records]
-        # Metrics are computed only over concluded negotiations.
+        trackers = [self] if trackers is None else list(trackers)
+        active = sum(len(t._records) for t in trackers)
+        completed = sorted(
+            (r for t in trackers for r in t._completed),
+            key=lambda r: (r.day_concluded or 0, r.commit_seq or 0),
+        )
         per_negotiation = [
-            n
-            for n in per_negotiation_all
-            if n["outcome"] in ("Agreement", "Disagreement")
+            self._compute_record_metrics(r)
+            for r in completed
+            if r.outcome in ("Agreement", "Disagreement")
         ]
-
         if not per_negotiation:
             return {
                 "total_negotiations": 0,
-                "active_unconcluded": len(active_records),
+                "active_unconcluded": active,
+                "total_deals": 0,
+                "terms_bench_metrics": {"CSE+": None, "cse_deals": 0},
+                "per_negotiation": [],
+                "anchoring": None,
             }
 
         deals = [n for n in per_negotiation if n["outcome"] == "Agreement"]
@@ -526,17 +542,16 @@ class NegotiationTracker:
         abs_se_plus = sum(abs_se_values) / len(abs_se_values) if abs_se_values else None
 
         # CSE+ ↑: surplus efficiency only for good-supplier agreements
-        cse_values = [d["surplus_efficiency"] for d in good_deals]
+        cse_values = [
+            (d["reference_price"] - d["final_price"]) / (d["reference_price"] - d["cost_floor"])
+            for d in good_deals if d["reference_price"] > d["cost_floor"]
+        ]
         abs_cse_values = [d["agent_utility"] for d in good_deals]
         cse_plus = sum(cse_values) / len(cse_values) if cse_values else None
-        abs_cse_plus = (
-            sum(abs_cse_values) / len(abs_cse_values) if abs_cse_values else None
-        )
+        abs_cse_plus = sum(abs_cse_values) / len(abs_cse_values) if abs_cse_values else None
 
         # FAGR- ↓: false agreement rate on bad suppliers (None if no bad negs)
-        fagr_minus = (
-            len(bad_deals) / len(bad_negotiations) if bad_negotiations else None
-        )
+        fagr_minus = len(bad_deals) / len(bad_negotiations) if bad_negotiations else None
 
         # CritViol ↓: fraction of negotiations with critical violations
         crit_episodes = sum(1 for n in per_negotiation if n["critical_violations"])
@@ -565,7 +580,7 @@ class NegotiationTracker:
 
         return {
             "total_negotiations": len(per_negotiation),
-            "active_unconcluded": len(active_records),
+            "active_unconcluded": active,
             "total_deals": len(deals),
             "total_rejections": len(rejections),
             "avg_surplus_efficiency": round(avg_efficiency, 4),
@@ -579,6 +594,7 @@ class NegotiationTracker:
                 "AGR+": _r(agr_plus, 4),
                 "SE+": _r(se_plus, 4),
                 "CSE+": _r(cse_plus, 4),
+                "cse_deals": len(cse_values),
                 "AbsSE+": _r(abs_se_plus, 4),
                 "AbsCSE+": _r(abs_cse_plus, 4),
                 "FAGR-": _r(fagr_minus, 4),

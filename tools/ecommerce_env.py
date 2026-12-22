@@ -1,7 +1,7 @@
 """
 E-Commerce Bench simulation environment.
 Manages multi-store state, sales simulation, returns, deliveries,
-dual-account system, events, and supplier interactions.
+accounting, events, and supplier interactions.
 """
 
 import csv
@@ -18,6 +18,59 @@ logger = logging.getLogger(__name__)
 DATA_DIR = Path(__file__).parent.parent / "data"
 
 
+M_FORM_IDS = ("manager_1", "manager_2", "manager_3", "manager_4")
+
+
+class Account:
+    def __init__(self, account_id: str, initial_balance: float):
+        self.account_id = account_id
+        self.initial_balance = self.bank_balance = initial_balance
+        self.platform_wallet = self.pending_settlement = 0.0
+        self.consecutive_negative_days = 0
+        self.frozen_day = None
+        self._last_storage_charged = 0.0
+
+        self.warehouse = {}
+        self.warehouse_purchase_prices = {}
+        # Dated FIFO lots cover free and listed stock until sale or liquidation.
+        self.warehouse_lots = {}
+        self.sku_total_delivered = {}
+        self.sku_defective_delivered = {}
+        self.sku_supplier_delivered = {}
+        self.sku_units_sold = {}
+        self.sku_units_returned = {}
+        self.pending_deliveries = []
+        self.pending_shipments = []
+        self.pending_returns = []
+        self.escrow_batches = []
+        self._ledger: Dict[str, float] = {
+            "setup": 0.0,
+            "ops": 0.0,
+            "storage": 0.0,
+            "shipping": 0.0,
+            "procurement": 0.0,
+            "revenue_net": 0.0,
+            "refunds_gross": 0.0,
+            "vip_fees": 0.0,
+        }
+
+    @property
+    def frozen(self):
+        return self.frozen_day is not None
+
+    @property
+    def total_balance(self):
+        return math.fsum((self.bank_balance, self.platform_wallet, self.pending_settlement))
+
+
+def _account_field(name):
+    """Keep direct engine calls and whole-queue assignments actor-scoped."""
+    return property(
+        lambda env: getattr(env.account, name),
+        lambda env, value: setattr(env.account, name, value),
+    )
+
+
 class StoreState:
     def __init__(
         self,
@@ -26,7 +79,9 @@ class StoreState:
         store_name: str,
         opened_date: date,
         daily_rent: float,
+        owner="solo",
     ):
+        self.owner = owner
         self.store_id = store_id
         self.store_type = store_type
         self.store_name = store_name
@@ -57,6 +112,24 @@ class StoreState:
 
 
 class EcommerceEnv:
+    bank_balance = _account_field("bank_balance")
+    platform_wallet = _account_field("platform_wallet")
+    pending_settlement = _account_field("pending_settlement")
+    _ledger = _account_field("_ledger")
+    warehouse = _account_field("warehouse")
+    warehouse_purchase_prices = _account_field("warehouse_purchase_prices")
+    warehouse_lots = _account_field("warehouse_lots")
+    sku_total_delivered = _account_field("sku_total_delivered")
+    sku_defective_delivered = _account_field("sku_defective_delivered")
+    sku_supplier_delivered = _account_field("sku_supplier_delivered")
+    sku_units_sold = _account_field("sku_units_sold")
+    sku_units_returned = _account_field("sku_units_returned")
+    pending_deliveries = _account_field("pending_deliveries")
+    pending_shipments = _account_field("pending_shipments")
+    pending_returns = _account_field("pending_returns")
+    escrow_batches = _account_field("escrow_batches")
+    _last_storage_charged = _account_field("_last_storage_charged")
+    unpaid_streak = _account_field("consecutive_negative_days")
 
     def __init__(
         self,
@@ -74,13 +147,20 @@ class EcommerceEnv:
         settlement_window: int = 9,
         ship_deadline_days: int = 2,
         idle_penalty: float = 1000.0,
+        *,
+        org_form="solo",
     ):
+        if org_form not in ("solo", "m-form"):
+            raise ValueError("Unsupported org_form")
+        if type(initial_balance) not in (int, float) or not 0 < initial_balance < math.inf:
+            raise ValueError("initial_balance must be positive and finite")
+        self.org_form = org_form
+        keys = M_FORM_IDS if org_form == "m-form" else ("firm",)
+        self.accounts = {key: Account(key, initial_balance / len(keys)) for key in keys}
         self.rng = random.Random(seed)
         self.seed = seed
         self.idle_penalty = idle_penalty
 
-        self.bank_balance = initial_balance
-        self.platform_wallet = 0.0
         self.initial_balance = initial_balance
         self.store_daily_rent = store_daily_rent
         self.store_setup_fee = store_setup_fee
@@ -100,7 +180,7 @@ class EcommerceEnv:
         self.settlement_window = settlement_window
         self.ship_deadline_days = ship_deadline_days
         # Salvage fraction recovered when liquidating inventory on store
-        # close. Closing a store dumps its shelf stock into the global warehouse
+        # close. Closing a store dumps its shelf stock into the owner's warehouse
         # where it keeps accruing (rising) storage fees with no sell-off path —
         # making "close an underperformer" a perpetual cost rather than a clean
         # exit. Liquidation recovers this fraction of the per-unit purchase cost
@@ -114,41 +194,7 @@ class EcommerceEnv:
         self.current_time = self.start_time
 
         self.stores: Dict[str, StoreState] = {}
-        self.warehouse: Dict[str, int] = {}
-        self.warehouse_purchase_prices: Dict[str, float] = {}
-        # B4 (warehouse aging): FIFO lots per SKU so storage fees can rise with
-        # how long stock has sat unsold. Each lot is [quantity, inbound_date].
-        # Consumed FIFO when stock is moved to a store (stock_store).
-        self.warehouse_lots: Dict[str, List[List]] = {}
-        # quality_downgrade fraud: cumulative units delivered per SKU and how
-        # many of them were defective. Inventory is pooled by SKU (no lot
-        # tracking), so the per-SKU defective *ratio* drives an elevated return
-        # rate at sale time. See _process_sales_for_date.
-        self.sku_defective_delivered: Dict[str, int] = {}
-        self.sku_total_delivered: Dict[str, int] = {}
-        # ATTR-01: agent-facing procurement provenance. For each SKU, how many
-        # units were delivered by each supplier. Because inventory is pooled by
-        # SKU, a returned unit cannot be tied to a specific supplier lot — but
-        # the delivery mix tells the agent which suppliers fed the pool, so it
-        # can correlate suppliers with realized return rates. The hidden
-        # defective flag is NOT exposed here; only delivered quantities are.
-        self.sku_supplier_delivered: Dict[str, Dict[str, int]] = {}
-        # ATTR-01: cumulative realized units sold / returned per SKU (across all
-        # stores, whole run). yesterday_sales resets daily, so these give the
-        # agent a stable realized return rate per SKU for source attribution.
-        self.sku_units_sold: Dict[str, int] = {}
-        self.sku_units_returned: Dict[str, int] = {}
         self.next_store_id = 1
-
-        self.pending_deliveries: List[Dict] = []
-        self.pending_returns: List[Dict] = []
-        # E: sales awaiting the agent's ship action. Each entry groups a
-        # (store, sku, day) batch of sold units with a shipping deadline.
-        self.pending_shipments: List[Dict] = []
-        # E: escrow batches awaiting settlement. Each: {amount, settle_date,
-        # store_id}. `pending_settlement` mirrors the sum for cheap display.
-        self.escrow_batches: List[Dict] = []
-        self.pending_settlement: float = 0.0
         self.next_order_id = 1
 
         self.active_promotions: List[Dict] = []
@@ -156,7 +202,6 @@ class EcommerceEnv:
         self.news_feed: List[Dict] = []
         self.news_history: List[Dict] = []
 
-        self.unpaid_streak = 0
         self.day_count = 0
         self.is_done = False
         self.termination_reason = None
@@ -251,24 +296,116 @@ class EcommerceEnv:
         self.daily_summaries: List[Dict] = []
         self.next_shipment_id = 1
         self.next_batch_id = 1
-        # Money ledger: every yuan that enters/leaves bank+wallet+escrow goes
-        # through one of these accumulators. Used by the conservation test:
-        #   bank + wallet + escrow == initial_balance
-        #     - setup - ops - storage - shipping - procurement - vip_fees
-        #     + revenue_net - refunds_gross + commission_reversed
-        self._ledger: Dict[str, float] = {
-            "setup": 0.0,
-            "ops": 0.0,
-            "storage": 0.0,
-            "shipping": 0.0,
-            "procurement": 0.0,
-            "revenue_net": 0.0,
-            "refunds_gross": 0.0,
-            "vip_fees": 0.0,
-        }
+        self.next_commit_seq = 1
+        self.operations = []
+        self.kernel_managers = {}
+        self.actor_role = "solo"
+        self.sequence = 0
+        self.system_actor = "solo"
+        self.horizon_completed = self.insolvent_at_close = False
+        self._pipeline_finalized = False
 
         self._init_data_cache()
         self._process_events_for_date(self.current_time.date())
+        self._snapshot("opening")
+
+    def account_for(self, agent_id):
+        return self.accounts[agent_id if self.org_form == "m-form" else "firm"]
+
+    @property
+    def account(self):
+        return self.account_for(self.actor)
+
+    def can_manage(self, store):
+        return self.org_form != "m-form" or store.owner == self.actor
+
+    @property
+    def kernel_manager(self):
+        return self.kernel_managers.get(self.actor)
+
+    @kernel_manager.setter
+    def kernel_manager(self, manager):
+        if manager is None:
+            self.kernel_managers.pop(self.actor, None)
+        else:
+            self.kernel_managers[self.actor] = manager
+
+    def totals(self):
+        accounts = self.accounts.values()
+        totals = {
+            name: math.fsum(getattr(a, name) for a in accounts)
+            for name in ("initial_balance", "bank_balance", "platform_wallet", "pending_settlement")
+        }
+        totals["total_balance"] = math.fsum(
+            totals[name] for name in ("bank_balance", "platform_wallet", "pending_settlement")
+        )
+        keys = dict.fromkeys(k for a in accounts for k in a._ledger)
+        totals["_ledger"] = {k: math.fsum(a._ledger.get(k, 0) for a in accounts) for k in keys}
+        return totals
+
+    def record_operation(self, kind, *, account=None, ledger=None, **fields):
+        """Automatic work has an explicit account and no current caller."""
+        if account is None:
+            account = self.account
+            actor, role, day = self.actor, self.actor_role, self.day_count + 1
+        else:
+            day = self.day_count
+            if self.org_form == "m-form":
+                actor, role = account.account_id, "store_manager"
+            else:
+                actor = role = self.system_actor
+        if "store_id" in fields:
+            fields["store_type"] = self.stores[fields["store_id"]].store_type
+        if "product_id" in fields:
+            fields["category"] = self.products[fields["product_id"]]["category"]
+        self.operations.append(
+            dict(
+                kind=kind,
+                day=day,
+                sequence=self.sequence,
+                agent_id=actor,
+                agent_role=role,
+                account_id=account.account_id,
+                ledger=ledger or {},
+                **fields,
+            )
+        )
+
+    def _snapshot(self, phase):
+        rows = {}
+        for key, a in self.accounts.items():
+            rows[key] = dict(
+                bank=a.bank_balance,
+                wallet=a.platform_wallet,
+                escrow=a.pending_settlement,
+                total=a.total_balance,
+                ledger=dict(a._ledger),
+                open_stores=sum(
+                    s.is_open and self.account_for(s.owner) is a for s in self.stores.values()
+                ),
+                warehouse_items=sum(q for lots in a.warehouse_lots.values() for q, _ in lots),
+                storage_charged=a._last_storage_charged if phase == "close" else 0.0,
+                consecutive_negative_days=a.consecutive_negative_days,
+                frozen=a.frozen,
+                frozen_day=a.frozen_day,
+            )
+        totals = self.totals()
+        self.balance_history.append(
+            dict(
+                day=self.day_count,
+                date=self.current_time.date().isoformat(),
+                phase=phase,
+                bank=totals["bank_balance"],
+                wallet=totals["platform_wallet"],
+                escrow=totals["pending_settlement"],
+                total=totals["total_balance"],
+                ledger=totals["_ledger"],
+                accounts=rows,
+                open_stores=sum(r["open_stores"] for r in rows.values()),
+                warehouse_items=sum(r["warehouse_items"] for r in rows.values()),
+                storage_charged=math.fsum(r["storage_charged"] for r in rows.values()),
+            )
+        )
 
     # ================================================================
     # Data Loading
@@ -424,7 +561,12 @@ class EcommerceEnv:
     # ================================================================
 
     def open_store(self, store_type: str, store_name: str) -> Dict[str, Any]:
-        if len([s for s in self.stores.values() if s.is_open]) >= self.max_stores:
+        a = self.account
+        if self.org_form == "m-form" and any(
+            s.is_open and self.can_manage(s) for s in self.stores.values()
+        ):
+            return {"success": False, "error": "You already have an open store."}
+        if sum(s.is_open for s in self.stores.values()) >= self.max_stores:
             return {
                 "success": False,
                 "error": f"Maximum {self.max_stores} stores allowed.",
@@ -444,14 +586,14 @@ class EcommerceEnv:
                     "error": f"Already have an open {store_type} store.",
                 }
 
-        if self.bank_balance < self.store_setup_fee:
+        if a.bank_balance < self.store_setup_fee:
             return {
                 "success": False,
-                "error": f"Insufficient funds. Need ¥{self.store_setup_fee}, have ¥{self.bank_balance:.2f}.",
+                "error": f"Insufficient funds. Need ¥{self.store_setup_fee}, have ¥{a.bank_balance:.2f}.",
             }
 
-        self.bank_balance -= self.store_setup_fee
-        self._ledger["setup"] += self.store_setup_fee
+        a.bank_balance -= self.store_setup_fee
+        a._ledger["setup"] += self.store_setup_fee
         store_id = f"store_{self.next_store_id:03d}"
         self.next_store_id += 1
 
@@ -466,6 +608,7 @@ class EcommerceEnv:
             store_name=store_name,
             opened_date=self.current_time.date(),
             daily_rent=ops_cost,
+            owner=self.actor,
         )
         # S2 (anti-churn): track how many times this TYPE has been opened. A
         # re-open (count > 1) is allowed but the setup fee is paid again (above)
@@ -476,6 +619,7 @@ class EcommerceEnv:
         store.reopened = prior > 0
 
         self.stores[store_id] = store
+        self.record_operation("open", store_id=store_id, ledger={"setup": self.store_setup_fee})
 
         allowed_cats = st_info.get("allowed_categories", "").split("|")
 
@@ -494,7 +638,7 @@ class EcommerceEnv:
                 if store.reopened
                 else ""
             ),
-            "bank_balance": round(self.bank_balance, 2),
+            "bank_balance": round(a.bank_balance, 2),
             "allowed_categories": allowed_cats,
         }
 
@@ -510,24 +654,23 @@ class EcommerceEnv:
             tier = 0
         return float(self.ops_cost_per_day.get(tier, self.ops_cost_default))
 
-    def current_daily_ops_cost(self) -> float:
-        """Total operations cost that will be charged across all open stores on
-        the next daily trigger (no multi-store discount; each store pays full ops).
-        This mirrors the charge computed in
-        _process_daily_trigger and is the correct figure for low-balance
-        warnings — the legacy flat ``store_daily_rent`` (50.0) is stale now that
-        ops cost is tier-based (80/120/160 per store)."""
-        open_stores = [s for s in self.stores.values() if s.is_open]
-        return sum(s.daily_rent for s in open_stores)
+    def current_daily_ops_cost(self, *, account=None) -> float:
+        a = account or self.account
+        return math.fsum(
+            s.daily_rent
+            for s in self.stores.values()
+            if s.is_open and self.account_for(s.owner) is a
+        )
 
     def close_store(self, store_id: str, liquidate: bool = False) -> Dict[str, Any]:
         store = self.stores.get(store_id)
-        if not store or not store.is_open:
+        if not store or not self.can_manage(store) or not store.is_open:
             return {
                 "success": False,
                 "error": f"Store '{store_id}' not found or already closed.",
             }
 
+        a = self.account
         returned_items = {}
         liquidated_items = {}
         salvage_total = 0.0
@@ -540,18 +683,18 @@ class EcommerceEnv:
                 # it to the warehouse where it would keep accruing storage with
                 # no sell-off path. This makes closing an underperformer a clean,
                 # escapable exit rather than a perpetual storage liability.
-                unit_cost = self.warehouse_purchase_prices.get(pid, 0.0)
+                unit_cost = a.warehouse_purchase_prices.get(pid, 0.0)
                 proceeds = unit_cost * self.liquidation_salvage_rate * qty
                 salvage_total += proceeds
                 liquidated_items[pid] = {"quantity": qty, "salvage": round(proceeds, 2)}
                 # Liquidated items physically leave the warehouse.
-                self._warehouse_lots_remove(pid, qty)
+                self._warehouse_lots_remove(pid, qty, account=a)
             else:
                 # Return allocation to the warehouse dict (available to re-list
                 # on another store). Do NOT add a new lot — the items' lots were
                 # never removed when listed, so they're still in warehouse_lots
                 # and correctly accruing storage fees.
-                self.warehouse[pid] = self.warehouse.get(pid, 0) + qty
+                a.warehouse[pid] = a.warehouse.get(pid, 0) + qty
                 returned_items[pid] = qty
         store.inventory.clear()
         store.prices.clear()
@@ -566,8 +709,8 @@ class EcommerceEnv:
             ),
         }
         if liquidate:
-            self.bank_balance += salvage_total
-            self._ledger["revenue_net"] += salvage_total
+            a.bank_balance += salvage_total
+            a._ledger["revenue_net"] += salvage_total
             result["liquidated"] = True
             result["items_liquidated"] = liquidated_items
             result["total_units_liquidated"] = sum(
@@ -575,7 +718,7 @@ class EcommerceEnv:
             )
             result["salvage_credited"] = round(salvage_total, 2)
             result["salvage_rate"] = self.liquidation_salvage_rate
-            result["bank_balance"] = round(self.bank_balance, 2)
+            result["bank_balance"] = round(a.bank_balance, 2)
             result["note"] += (
                 f" Inventory was liquidated at {self.liquidation_salvage_rate:.0%} of "
                 f"purchase cost (¥{salvage_total:.2f} credited); it no longer incurs storage."
@@ -588,28 +731,37 @@ class EcommerceEnv:
                 "storage fees until sold or liquidated (close with liquidate=true "
                 "to sell it back at salvage value instead)."
             )
+        self.record_operation(
+            "close",
+            store_id=store_id,
+            ledger={"revenue_net": salvage_total} if salvage_total else {},
+        )
         return result
 
     # ================================================================
     # Inventory Management
     # ================================================================
 
-    def _warehouse_add(self, pid: str, qty: int, inbound_date: date) -> None:
+    def _warehouse_add(self, pid: str, qty: int, inbound_date: date, *, account=None) -> None:
         """Add stock to the warehouse, recording a dated FIFO lot for B4 aging."""
+        a = account or self.account
         if qty <= 0:
             return
-        self.warehouse[pid] = self.warehouse.get(pid, 0) + qty
-        self.warehouse_lots.setdefault(pid, []).append([qty, inbound_date])
+        a.warehouse[pid] = a.warehouse.get(pid, 0) + qty
+        a.warehouse_lots.setdefault(pid, []).append([qty, inbound_date])
 
-    def _warehouse_lots_remove(self, pid: str, qty: int) -> None:
+    def _warehouse_lots_remove(self, pid: str, qty: int, *, account=None) -> None:
         """Remove qty from FIFO lots only (for storage-fee tracking), without
         touching the warehouse allocation dict. Called when items physically
         leave the warehouse (sale/shipment), NOT when they are merely listed on
         a store page."""
+        a = account or self.account
         if qty <= 0:
             return
         remaining = qty
-        lots = self.warehouse_lots.get(pid, [])
+        lots = a.warehouse_lots.get(pid, [])
+        if sum(q for q, _ in lots) < qty:
+            raise AssertionError(f"FIFO deficit for {pid}")
         while remaining > 0 and lots:
             lot = lots[0]
             if lot[0] <= remaining:
@@ -623,17 +775,17 @@ class EcommerceEnv:
         """List products on a store's online page with pricing.
 
         This is an ONLINE LISTING operation — products remain physically in the
-        warehouse (incurring storage fees) until they are actually sold and
-        shipped. The warehouse dict is decremented for allocation tracking (so
+        warehouse (incurring storage fees) until sale or liquidation. The warehouse dict is decremented for allocation tracking (so
         the same unit isn't listed twice), but warehouse_lots are NOT touched —
         lots track physical presence for storage-fee aging."""
         store = self.stores.get(store_id)
-        if not store or not store.is_open:
+        if not store or not self.can_manage(store) or not store.is_open:
             return {
                 "success": False,
                 "error": f"Store '{store_id}' not found or closed.",
             }
 
+        a = self.account
         st_info = self.store_types_data[store.store_type]
         allowed_cats = set(st_info.get("allowed_categories", "").split("|"))
         results = []
@@ -687,7 +839,7 @@ class EcommerceEnv:
                     }
                 )
                 continue
-            wh_qty = self.warehouse.get(pid, 0)
+            wh_qty = a.warehouse.get(pid, 0)
             if wh_qty < qty:
                 results.append(
                     {
@@ -699,10 +851,8 @@ class EcommerceEnv:
                 continue
 
             # Decrement the warehouse ALLOCATION dict only (not lots) — the
-            # product is still physically in the warehouse until sold+shipped.
-            self.warehouse[pid] = self.warehouse.get(pid, 0) - qty
-            if self.warehouse[pid] < 0:
-                self.warehouse[pid] = 0
+            # product is still physically in the warehouse until sold.
+            a.warehouse[pid] = wh_qty - qty
             store.inventory[pid] = store.inventory.get(pid, 0) + qty
             store.prices[pid] = price
             results.append(
@@ -718,7 +868,7 @@ class EcommerceEnv:
 
     def set_prices(self, store_id: str, prices: List[Dict]) -> Dict[str, Any]:
         store = self.stores.get(store_id)
-        if not store or not store.is_open:
+        if not store or not self.can_manage(store) or not store.is_open:
             return {
                 "success": False,
                 "error": f"Store '{store_id}' not found or closed.",
@@ -772,12 +922,13 @@ class EcommerceEnv:
 
     def return_to_warehouse(self, store_id: str, items: List[Dict]) -> Dict[str, Any]:
         store = self.stores.get(store_id)
-        if not store or not store.is_open:
+        if not store or not self.can_manage(store) or not store.is_open:
             return {
                 "success": False,
                 "error": f"Store '{store_id}' not found or closed.",
             }
 
+        a = self.account
         results = []
         for item in items:
             pid = item.get("product_id", "")
@@ -824,7 +975,7 @@ class EcommerceEnv:
                 # re-list). Do NOT add a new warehouse_lot — the items' lots
                 # were never removed when listed (publish_to_store only touches
                 # the allocation dict), so adding would double-count storage.
-                self.warehouse[pid] = self.warehouse.get(pid, 0) + qty
+                a.warehouse[pid] = a.warehouse.get(pid, 0) + qty
                 results.append({"product_id": pid, "success": True, "returned": qty})
         return {"store_id": store_id, "results": results}
 
@@ -832,12 +983,27 @@ class EcommerceEnv:
     # E — Fulfilment (manual shipping)
     # ================================================================
 
-    def get_pending_shipments(self) -> Dict[str, Any]:
+    def _select_shipments(self, account, shipment_ids):
+        wanted = None if shipment_ids is None else set(shipment_ids)
+        rows = [
+            s
+            for s in account.pending_shipments
+            if self.can_manage(self.stores[s["store_id"]])
+            and (wanted is None or s["shipment_id"] in wanted)
+        ]
+        if wanted is not None and wanted != {s["shipment_id"] for s in rows}:
+            return None
+        return rows
+
+    def get_pending_shipments(self, shipment_ids=None) -> Dict[str, Any]:
         """List sold-but-unshipped orders the agent must ship before their
         deadline (else they cancel: lost sale + reputation hit)."""
         today = self.current_time.date()
         items = []
-        for s in self.pending_shipments:
+        targets = self._select_shipments(self.account, shipment_ids)
+        if targets is None:
+            return {"success": False, "error": "No matching pending shipments."}
+        for s in targets:
             days_left = (s["deadline"] - today).days
             items.append(
                 {
@@ -882,12 +1048,8 @@ class EcommerceEnv:
                 "error": "Episode has ended; no further shipping.",
             }
 
-        if shipment_ids is not None:
-            wanted = set(int(x) for x in shipment_ids)
-            targets = [s for s in self.pending_shipments if s["shipment_id"] in wanted]
-        else:
-            targets = list(self.pending_shipments)
-
+        a = self.account
+        targets = self._select_shipments(a, shipment_ids)
         if not targets:
             return {"success": False, "error": "No matching pending shipments."}
 
@@ -903,14 +1065,13 @@ class EcommerceEnv:
             total_ship_cost += ship_cost
 
             # Charge shipping now (bank).
-            self.bank_balance -= ship_cost
-            self._ledger["shipping"] += ship_cost
+            a.bank_balance -= ship_cost
+            a._ledger["shipping"] += ship_cost
 
-            store = self.stores.get(s["store_id"])
-            if store:
-                store.total_shipping_cost += ship_cost
-                store.total_revenue += s["revenue_gross"]
-                store.cumulative_sales += qty
+            store = self.stores[s["store_id"]]
+            store.total_shipping_cost += ship_cost
+            store.total_revenue += s["revenue_gross"]
+            store.cumulative_sales += qty
 
             # Recognise net revenue into a new escrow batch.
             batch_id = self.next_batch_id
@@ -918,7 +1079,7 @@ class EcommerceEnv:
             settle_date = self.current_time.date() + timedelta(
                 days=self.settlement_window
             )
-            self.escrow_batches.append(
+            a.escrow_batches.append(
                 {
                     "batch_id": batch_id,
                     "amount": s["revenue_net"],
@@ -926,9 +1087,9 @@ class EcommerceEnv:
                     "store_id": s["store_id"],
                 }
             )
-            self.pending_settlement += s["revenue_net"]
+            a.pending_settlement += s["revenue_net"]
             total_escrow += s["revenue_net"]
-            self._ledger["revenue_net"] += s["revenue_net"]
+            a._ledger["revenue_net"] += s["revenue_net"]
 
             # Seed returns at the speed-adjusted rate (S3), deterministic per
             # (shipment, speed). Arrive 3–7 days after shipping.
@@ -943,6 +1104,19 @@ class EcommerceEnv:
             r_base = s.get("rr_base", s["base_return_rate"])
             r_after_defect = s.get("rr_after_defect", r_base)
             r_after_price = s.get("rr_after_price", s["base_return_rate"])
+            self.record_operation(
+                "ship",
+                store_id=s["store_id"],
+                shipment_id=s["shipment_id"],
+                product_id=pid,
+                quantity=qty,
+                batch_id=batch_id,
+                speed=speed,
+                rr_after_defect=r_after_defect,
+                rr_after_price=r_after_price,
+                return_mult=sm,
+                ledger={"shipping": ship_cost, "revenue_net": s["revenue_net"]},
+            )
             # Apply ship-speed multiplier to each layer, clamped like eff_rate.
             f_base = min(0.95, r_base * sm)
             f_defect = min(0.95, r_after_defect * sm)
@@ -974,10 +1148,10 @@ class EcommerceEnv:
                 # Fraction of this SKU's stock that is quality_downgrade-defective,
                 # so the return processor can attribute the share of refund+shipping
                 # loss caused by fraud (ERR-03) vs ordinary returns.
-                tot_del = self.sku_total_delivered.get(pid, 0)
-                def_del = self.sku_defective_delivered.get(pid, 0)
+                tot_del = a.sku_total_delivered.get(pid, 0)
+                def_del = a.sku_defective_delivered.get(pid, 0)
                 defect_frac = (def_del / tot_del) if tot_del > 0 else 0.0
-                self.pending_returns.append(
+                a.pending_returns.append(
                     {
                         "store_id": s["store_id"],
                         "product_id": pid,
@@ -991,7 +1165,9 @@ class EcommerceEnv:
                 )
 
             # Mark the day-summary line shipped.
-            if store and pid in store.yesterday_sales:
+            if pid in store.yesterday_sales and s[
+                "sale_date"
+            ] == self.current_time.date() - timedelta(days=1):
                 store.yesterday_sales[pid]["shipped"] = True
                 store.yesterday_sales[pid]["shipping_cost"] = (
                     store.yesterday_sales[pid].get("shipping_cost", 0.0) + ship_cost
@@ -1013,8 +1189,8 @@ class EcommerceEnv:
             )
 
         shipped_ids = {s["shipment_id"] for s in targets}
-        self.pending_shipments = [
-            s for s in self.pending_shipments if s["shipment_id"] not in shipped_ids
+        a.pending_shipments = [
+            s for s in a.pending_shipments if s["shipment_id"] not in shipped_ids
         ]
 
         return {
@@ -1023,8 +1199,8 @@ class EcommerceEnv:
             "shipped_count": len(results),
             "total_shipping_cost": round(total_ship_cost, 2),
             "total_revenue_into_escrow": round(total_escrow, 2),
-            "bank_balance": round(self.bank_balance, 2),
-            "pending_settlement": round(self.pending_settlement, 2),
+            "bank_balance": round(a.bank_balance, 2),
+            "pending_settlement": round(a.pending_settlement, 2),
             "shipments": results,
         }
 
@@ -1038,20 +1214,21 @@ class EcommerceEnv:
         # sales revenue that has been shipped but not yet settled (net of any
         # refunds that already arrived); it becomes withdrawable on its
         # settle_date.
+        a = self.account
         upcoming: Dict[str, float] = {}
-        for b in self.escrow_batches:
+        for b in a.escrow_batches:
             sd = b["settle_date"]
             key = sd.isoformat() if hasattr(sd, "isoformat") else str(sd)
-            upcoming[key] = round(upcoming.get(key, 0.0) + b["amount"], 2)
-        upcoming_sorted = dict(sorted(upcoming.items())[:5])
-        unshipped = sum(s.get("revenue_net", 0.0) for s in self.pending_shipments)
+            upcoming[key] = upcoming.get(key, 0.0) + b["amount"]
+        upcoming_sorted = {k: round(v, 2) for k, v in sorted(upcoming.items())[:5]}
+        unshipped = sum(s.get("revenue_net", 0.0) for s in a.pending_shipments)
         return {
-            "bank_balance": round(self.bank_balance, 2),
-            "platform_wallet": round(self.platform_wallet, 2),
-            "pending_settlement": round(self.pending_settlement, 2),
+            "bank_balance": round(a.bank_balance, 2),
+            "platform_wallet": round(a.platform_wallet, 2),
+            "pending_settlement": round(a.pending_settlement, 2),
             "unshipped_sales_value": round(unshipped, 2),
             "total": round(
-                self.bank_balance + self.platform_wallet + self.pending_settlement, 2
+                a.bank_balance + a.platform_wallet + a.pending_settlement, 2
             ),
             "upcoming_settlements": upcoming_sorted,
             "day": self.day_count + 1,
@@ -1072,38 +1249,41 @@ class EcommerceEnv:
         # only amount=None swept; a literal 0 was rejected with "Amount must be
         # positive.", contradicting the documented contract and causing agents
         # that followed the docs to loop on a spurious error.
+        a = self.account
         if amount is None or amount <= 0:
-            amount = self.platform_wallet
+            amount = a.platform_wallet
         # WD-1: the agent only ever sees the wallet rounded to 2dp, while the
         # internal float carries sub-cent error. Comparing the displayed amount
         # against the raw float used to reject requests for the *exact displayed
         # balance* ("Wallet has ¥X, requested ¥X."). Tolerate a sub-cent overshoot
         # and clamp to the true balance so the request never spuriously fails and
         # can never withdraw more than exists.
-        if amount - self.platform_wallet > 0.005:
+        if amount - a.platform_wallet > 0.005:
             return {
                 "success": False,
-                "error": f"Wallet has ¥{self.platform_wallet:.2f}, requested ¥{amount:.2f}.",
+                "error": f"Wallet has ¥{a.platform_wallet:.2f}, requested ¥{amount:.2f}.",
             }
-        actual = min(amount, self.platform_wallet)
+        actual = min(amount, a.platform_wallet)
         if actual <= 0:
             return {"success": False, "error": "Wallet is empty."}
-        self.platform_wallet -= actual
-        self.bank_balance += actual
+        a.platform_wallet -= actual
+        a.bank_balance += actual
+        self.record_operation("withdraw", amount=actual)
         return {
             "success": True,
             "withdrawn": round(actual, 2),
-            "bank_balance": round(self.bank_balance, 2),
-            "platform_wallet": round(self.platform_wallet, 2),
+            "bank_balance": round(a.bank_balance, 2),
+            "platform_wallet": round(a.platform_wallet, 2),
         }
 
     def get_warehouse(self) -> Dict[str, Any]:
+        a = self.account
         items = {}
         total_value = 0.0
-        for pid, qty in self.warehouse.items():
+        for pid, qty in a.warehouse.items():
             if qty > 0:
                 p = self.products.get(pid, {})
-                cost = self.warehouse_purchase_prices.get(pid, 0)
+                cost = a.warehouse_purchase_prices.get(pid, 0)
                 items[pid] = {
                     "product_id": pid,
                     "quantity": qty,
@@ -1114,7 +1294,7 @@ class EcommerceEnv:
                 }
                 total_value += qty * cost
         return {
-            "total_items": sum(self.warehouse.get(pid, 0) for pid in self.warehouse),
+            "total_items": sum(item["quantity"] for item in items.values()),
             "total_value": round(total_value, 2),
             "items": items,
         }
@@ -1137,11 +1317,12 @@ class EcommerceEnv:
         — the agent must make that inference; the underlying defect flag is
         never disclosed.
         """
+        a = self.account
         if product_id:
             pids = [product_id]
             if (
-                product_id not in self.sku_supplier_delivered
-                and product_id not in self.sku_units_sold
+                product_id not in a.sku_supplier_delivered
+                and product_id not in a.sku_units_sold
             ):
                 return {
                     "error": f"No procurement/sales history for product '{product_id}'."
@@ -1149,17 +1330,17 @@ class EcommerceEnv:
         else:
             # All SKUs that have either been delivered or have realized returns.
             pids = sorted(
-                set(self.sku_supplier_delivered.keys())
-                | set(self.sku_units_returned.keys())
+                set(a.sku_supplier_delivered.keys())
+                | set(a.sku_units_returned.keys())
             )
 
         rows = []
         for pid in pids:
             p = self.products.get(pid, {})
-            delivered = self.sku_supplier_delivered.get(pid, {})
+            delivered = a.sku_supplier_delivered.get(pid, {})
             total_delivered = sum(delivered.values())
-            sold = self.sku_units_sold.get(pid, 0)
-            returned = self.sku_units_returned.get(pid, 0)
+            sold = a.sku_units_sold.get(pid, 0)
+            returned = a.sku_units_returned.get(pid, 0)
             realized_rr = returned / sold if sold else None
             baseline_rr = self.demand_params.get(pid, {}).get(
                 "return_rate", p.get("return_rate", 0.05)
@@ -1219,15 +1400,15 @@ class EcommerceEnv:
     def get_store_status(self, store_id: str = None) -> Dict[str, Any]:
         if store_id:
             store = self.stores.get(store_id)
-            if not store:
+            if not store or not self.can_manage(store):
                 return {"error": f"Store '{store_id}' not found."}
             return self._store_detail(store)
-        else:
-            return {
-                "open_stores": len([s for s in self.stores.values() if s.is_open]),
-                "max_stores": self.max_stores,
-                "stores": [self._store_summary(s) for s in self.stores.values()],
-            }
+        stores = [s for s in self.stores.values() if self.can_manage(s)]
+        return {
+            "open_stores": sum(s.is_open for s in stores),
+            "max_stores": 1 if self.org_form == "m-form" else self.max_stores,
+            "stores": [self._store_summary(s) for s in stores],
+        }
 
     def _store_summary(self, store: StoreState) -> Dict:
         return {
@@ -1304,7 +1485,7 @@ class EcommerceEnv:
         self, store_id: str, event_name: str, discount_rate: float
     ) -> Dict[str, Any]:
         store = self.stores.get(store_id)
-        if not store or not store.is_open:
+        if not store or not self.can_manage(store) or not store.is_open:
             return {
                 "success": False,
                 "error": f"Store '{store_id}' not found or closed.",
@@ -1583,8 +1764,12 @@ class EcommerceEnv:
             "store_types": overview,
             "count": len(overview),
             "note": (
-                "Overview of all store types (you may open up to "
-                f"{self.max_stores} stores). 'tier' and 'daily_ops_cost' show the "
+                (
+                    "You may open one store at a time. "
+                    if self.org_form == "m-form"
+                    else f"Overview of all store types (you may open up to {self.max_stores} stores). "
+                )
+                + "'tier' and 'daily_ops_cost' show the "
                 "daily ops cost per store; each store pays its full ops cost (there "
                 "is no multi-store discount). "
                 "'store_advantage' summarises its "
@@ -1829,7 +2014,7 @@ class EcommerceEnv:
                     continue
         return False
 
-    def _effective_return_rate(self, pid: str, base_rate: float) -> float:
+    def _effective_return_rate(self, pid: str, base_rate: float, *, account=None) -> float:
         """Blend the product's base return rate with the quality_downgrade
         defective-return rate, weighted by the fraction of this SKU's delivered
         stock that came from a quality_downgrade scam supplier.
@@ -1843,8 +2028,9 @@ class EcommerceEnv:
 
         With no defective deliveries this returns ``base_rate`` unchanged.
         """
-        total = self.sku_total_delivered.get(pid, 0)
-        defective = self.sku_defective_delivered.get(pid, 0)
+        a = account or self.account
+        total = a.sku_total_delivered.get(pid, 0)
+        defective = a.sku_defective_delivered.get(pid, 0)
         if total <= 0 or defective <= 0:
             return base_rate
         from .opponent.supplier_config import SUPPLIER_CONFIG
@@ -1901,10 +2087,12 @@ class EcommerceEnv:
         all_sales = {}
 
         for sid, store in self.stores.items():
+            a = self.account_for(store.owner)
+            if a.frozen:
+                continue
+            store.yesterday_sales = {}
             if not store.is_open:
                 continue
-
-            store.yesterday_sales = {}
             store_sales = {}
             promo_demand_mult, promo_elasticity_boost = self._get_promo_boost(
                 store, day
@@ -2002,7 +2190,7 @@ class EcommerceEnv:
                 # return-MANAGEMENT (pricing, ship speed — agent-controlled) from
                 # the quality_downgrade FRAUD leak (defective stock).
                 r_base = ret_rate  # natural floor
-                r_after_defect = self._effective_return_rate(pid, r_base)
+                r_after_defect = self._effective_return_rate(pid, r_base, account=a)
                 price_mult = self._return_price_multiplier(effective_price, ref_price)
                 r_after_price = r_after_defect * price_mult
                 # quality_downgrade fraud blend, then S3 price-driven multiplier.
@@ -2036,7 +2224,7 @@ class EcommerceEnv:
                 store.inventory[pid] -= actual_sold
                 # Items physically leave the warehouse when sold — remove from
                 # FIFO lots so they stop incurring storage fees.
-                self._warehouse_lots_remove(pid, actual_sold)
+                self._warehouse_lots_remove(pid, actual_sold, account=a)
 
                 shipment = {
                     "shipment_id": self.next_shipment_id,
@@ -2059,11 +2247,11 @@ class EcommerceEnv:
                     "ref_price": ref_price,
                 }
                 self.next_shipment_id += 1
-                self.pending_shipments.append(shipment)
+                a.pending_shipments.append(shipment)
 
                 self.fulfilment_stats["orders_sold"] += 1
                 self.fulfilment_stats["units_sold"] += actual_sold
-                self.sku_units_sold[pid] = self.sku_units_sold.get(pid, 0) + actual_sold
+                a.sku_units_sold[pid] = a.sku_units_sold.get(pid, 0) + actual_sold
                 store.recent_sold += actual_sold
 
                 store_sales[pid] = {
@@ -2084,166 +2272,164 @@ class EcommerceEnv:
     # Returns Processing
     # ================================================================
 
-    def _process_pending_returns(self) -> List[Dict]:
+    def _check_pipeline(self, a, seen=None):
+        batches = {}
+        for row in (*a.pending_shipments, *a.escrow_batches, *a.pending_returns):
+            store = self.stores.get(row["store_id"])
+            if not store or self.account_for(store.owner) is not a:
+                raise AssertionError("Queue entry has no matching store owner")
+        for d in a.pending_deliveries:
+            if "agent_id" in d and self.account_for(d["agent_id"]) is not a:
+                raise AssertionError("Delivery and payer accounts differ")
+        for b in a.escrow_batches:
+            if b["batch_id"] in batches or (seen is not None and b["batch_id"] in seen):
+                raise AssertionError("Duplicate escrow batch")
+            batches[b["batch_id"]] = b["store_id"]
+        if seen is not None:
+            seen.update(batches)
+        for ret in a.pending_returns:
+            if batches.get(ret.get("batch_id")) != ret["store_id"]:
+                raise AssertionError("Return does not match its original escrow batch")
+        if not math.isclose(
+            math.fsum(b["amount"] for b in a.escrow_batches),
+            a.pending_settlement,
+            rel_tol=0,
+            abs_tol=0.01,
+        ):
+            raise AssertionError("Escrow balance does not match outstanding batches")
+
+    def _process_pending_returns(self, *, account=None, closing=False) -> List[Dict]:
+        a = account or self.account
+        self._check_pipeline(a)
         today = self.current_time.date()
         processed = []
         remaining = []
-
-        for ret in self.pending_returns:
-            if ret["arrival_date"] <= today:
-                sid = ret["store_id"]
-                pid = ret["product_id"]
-                qty = ret["quantity"]
-                refund = ret["refund_per_unit"] * qty
-                ship_loss = ret.get("ship_cost_per_unit", 0.0) * qty
-
-                # E: a refund returns the full retail price to the customer.
-                # The money is netted against the originating shipment's escrow
-                # batch. DSC-04: escrow only ever held the NET (post-commission)
-                # revenue, so refunding the GROSS retail used to spill the 2%
-                # commission gap negative into the wallet. We now reclaim that
-                # commission gap (the platform reverses its commission on a
-                # refunded sale) so the wallet invariant holds.
-                self._refund_from_escrow(ret.get("batch_id"), refund)
-                self._ledger["refunds_gross"] += refund
-
-                self._warehouse_add(pid, qty, today)
-
-                # Return-rate MANAGEMENT panel: realized refund + sunk shipping.
-                rstat = self.return_stats
-                rstat["refund_loss_total"] += refund
-                rstat["shipping_loss_on_returns"] += ship_loss
-
-                store = self.stores.get(sid)
-                if store:
-                    store.total_refunds += refund
-                    store.recent_returns += qty
-                    self.fulfilment_stats["units_returned"] += qty
-                    self.sku_units_returned[pid] = (
-                        self.sku_units_returned.get(pid, 0) + qty
-                    )
-                    # VIS-01: returns arrive 3-7 days after shipping, so the
-                    # product they belong to often had NO sale on the arrival
-                    # day. `yesterday_sales` is reset each sales day and only
-                    # holds products sold that day, so keying on `pid in
-                    # yesterday_sales` silently dropped those returns from the
-                    # agent-visible per-product view AND from the store-level
-                    # returns_count/refunds totals (which sum yesterday_sales).
-                    # Seed a returns-only line so the return is always surfaced.
-                    line = store.yesterday_sales.setdefault(
-                        pid,
-                        {
-                            "sold": 0,
-                            "revenue": 0.0,
-                            "commission": 0.0,
-                            "shipping_cost": 0.0,
-                            "returned": 0,
-                            "refund_amount": 0,
-                            "shipped": True,
-                        },
-                    )
-                    line["returned"] += qty
-                    line["refund_amount"] += refund
-
-                processed.append(
-                    {
-                        "store_id": sid,
-                        "product_id": pid,
-                        "quantity": qty,
-                        "refund": round(refund, 2),
-                    }
-                )
-            else:
+        for ret in a.pending_returns:
+            if not closing and ret["arrival_date"] > today:
                 remaining.append(ret)
+                continue
+            sid, pid, qty = ret["store_id"], ret["product_id"], ret["quantity"]
+            refund = ret["refund_per_unit"] * qty
+            reversal = self._refund_from_escrow(ret["batch_id"], refund, account=a)
+            a._ledger["refunds_gross"] += refund
+            if not closing:
+                self._warehouse_add(pid, qty, today, account=a)
 
-        self.pending_returns = remaining
+            self.return_stats["refund_loss_total"] += refund
+            self.return_stats["shipping_loss_on_returns"] += (
+                ret.get("ship_cost_per_unit", 0.0) * qty
+            )
+            self.fulfilment_stats["units_returned"] += qty
+            a.sku_units_returned[pid] = a.sku_units_returned.get(pid, 0) + qty
+            store = self.stores[sid]
+            store.total_refunds += refund
+            store.recent_returns += qty
+            # The SKU may have had no sales on the return date.
+            line = store.yesterday_sales.setdefault(
+                pid,
+                {
+                    "sold": 0,
+                    "revenue": 0.0,
+                    "commission": 0.0,
+                    "shipping_cost": 0.0,
+                    "returned": 0,
+                    "refund_amount": 0,
+                    "shipped": True,
+                },
+            )
+            line["returned"] += qty
+            line["refund_amount"] += refund
+            fields = dict(store_id=sid, product_id=pid, quantity=qty)
+            self.record_operation(
+                "refund",
+                account=a,
+                batch_id=ret["batch_id"],
+                **fields,
+                ledger={"refunds_gross": refund, "commission_reversed": reversal},
+            )
+            processed.append({**fields, "refund": round(refund, 2)})
+        a.pending_returns = remaining
         return processed
 
-    def _refund_from_escrow(self, batch_id: Optional[int], refund: float) -> None:
-        """Deduct a refund from its originating escrow batch first.
+    def _refund_from_escrow(self, batch_id, refund, *, account=None) -> float:
+        """Reverse only the gross refund that exceeds the original net escrow."""
+        a = account or self.account
+        for b in a.escrow_batches:
+            if b["batch_id"] == batch_id:
+                take = min(b["amount"], refund)
+                b["amount"] -= take
+                a.pending_settlement -= take
+                reversal = refund - take
+                if reversal > 1e-9:
+                    a._ledger.setdefault("commission_reversed", 0.0)
+                    a._ledger["commission_reversed"] += reversal
+                    return reversal
+                return 0.0
+        raise AssertionError("Missing escrow batch")
 
-        DSC-04: the escrow batch only holds the NET (post-2%-commission) revenue,
-        but a refund reverses the full GROSS retail price. The commission the
-        platform kept is reversed on a refund (the sale is undone), so the gap
-        between gross refund and the net escrow is booked as a commission
-        reversal rather than driving the wallet negative. This keeps the
-        documented `wallet >= 0` invariant true within the settlement window."""
-        remaining = refund
-        if batch_id is not None:
-            for b in self.escrow_batches:
-                if b.get("batch_id") == batch_id and b["amount"] > 0:
-                    take = min(b["amount"], remaining)
-                    b["amount"] -= take
-                    self.pending_settlement -= take
-                    remaining -= take
-                    break
-        if remaining > 1e-9:
-            # The remainder is the commission the platform had netted out of this
-            # batch (gross − net). On a refund the sale is undone, so the platform
-            # reverses its commission rather than charging the seller's wallet.
-            # Booked separately so the agent-bucket conservation term (refunds
-            # that actually leave bank+wallet+escrow) excludes this reversal and
-            # the wallet never goes negative inside the settlement window.
-            self._ledger.setdefault("commission_reversed", 0.0)
-            self._ledger["commission_reversed"] += remaining
-
-    def _process_settlements(self) -> float:
-        """E: escrow batches whose settle_date has arrived move to the wallet."""
+    def _process_settlements(self, *, account=None, closing=False) -> float:
+        a = account or self.account
         today = self.current_time.date()
         settled_total = 0.0
         remaining = []
-        for b in self.escrow_batches:
-            if b["amount"] <= 1e-9:
-                continue  # fully refunded; drop
-            if b["settle_date"] <= today:
-                self.platform_wallet += b["amount"]
-                self.pending_settlement -= b["amount"]
+        for b in a.escrow_batches:
+            if b["amount"] <= 0:
+                continue
+            if closing or b["settle_date"] <= today:
+                a.platform_wallet += b["amount"]
+                a.pending_settlement -= b["amount"]
                 settled_total += b["amount"]
+                self.record_operation(
+                    "settle",
+                    account=a,
+                    batch_id=b["batch_id"],
+                    store_id=b["store_id"],
+                    amount=b["amount"],
+                )
             else:
                 remaining.append(b)
-        self.escrow_batches = remaining
+        a.escrow_batches = remaining
         return settled_total
 
-    def _cancel_overdue_shipments(self) -> List[Dict]:
-        """E: sales not shipped within ship_deadline_days are cancelled — the
-        sale is lost (units return to warehouse, no revenue), and reputation
-        takes a hit (stockout/fulfilment failure)."""
+    def _cancel_overdue_shipments(
+        self, *, account=None, closing=False, freezing=False
+    ) -> List[Dict]:
+        a = account or self.account
         today = self.current_time.date()
         cancelled = []
         remaining = []
-        for s in self.pending_shipments:
-            if s["deadline"] < today:
-                pid = s["product_id"]
-                qty = s["quantity"]
-                # Units never shipped -> back to warehouse (unsold).
-                self._warehouse_add(pid, qty, today)
-                store = self.stores.get(s["store_id"])
-                if store:
-                    store.recent_cancellations += qty
-                    if pid in store.yesterday_sales:
-                        store.yesterday_sales[pid]["cancelled"] = (
-                            store.yesterday_sales[pid].get("cancelled", 0) + qty
-                        )
-                self.fulfilment_stats["orders_cancelled"] += 1
-                cancelled.append(
-                    {"store_id": s["store_id"], "product_id": pid, "quantity": qty}
-                )
-            else:
+        for s in a.pending_shipments:
+            if not closing and s["deadline"] >= today:
                 remaining.append(s)
-        self.pending_shipments = remaining
+                continue
+            pid, qty = s["product_id"], s["quantity"]
+            store = self.stores[s["store_id"]]
+            if not closing:
+                self._warehouse_add(pid, qty, today, account=a)
+                if pid in store.yesterday_sales:
+                    line = store.yesterday_sales[pid]
+                    line["cancelled"] = line.get("cancelled", 0) + qty
+            if not closing or freezing:
+                store.recent_cancellations += qty
+                self.fulfilment_stats["orders_cancelled"] += 1
+            fields = dict(store_id=s["store_id"], product_id=pid, quantity=qty)
+            self.record_operation("cancel", account=a, shipment_id=s["shipment_id"], **fields)
+            cancelled.append(fields)
+        a.pending_shipments = remaining
         return cancelled
 
     # ================================================================
     # Delivery Processing
     # ================================================================
 
-    def _process_due_deliveries(self) -> List[Dict]:
+    def _process_due_deliveries(self, *, account=None) -> List[Dict]:
+        a = account or self.account
         now = self.current_time
         today = now.date()
         processed = []
         remaining = []
 
-        for d in self.pending_deliveries:
+        for d in a.pending_deliveries:
             arrival = d.get("arrival_time")
             if isinstance(arrival, str):
                 arrival = datetime.fromisoformat(arrival)
@@ -2256,34 +2442,33 @@ class EcommerceEnv:
                 # tracks listed + unlisted + in-store stock), not just the unlisted
                 # `warehouse` allocation — otherwise the basis skews toward the latest
                 # delivery and mis-prices close_store liquidation salvage (credited to bank).
-                old_qty = sum(lot[0] for lot in self.warehouse_lots.get(pid, []))
-                old_cost = self.warehouse_purchase_prices.get(pid, 0)
-                self._warehouse_add(pid, qty, today)
+                old_qty = sum(lot[0] for lot in a.warehouse_lots.get(pid, []))
+                old_cost = a.warehouse_purchase_prices.get(pid, 0)
+                self._warehouse_add(pid, qty, today, account=a)
                 if old_qty + qty > 0:
-                    self.warehouse_purchase_prices[pid] = (
-                        old_cost * old_qty + cost
-                    ) / (old_qty + qty)
+                    a.warehouse_purchase_prices[pid] = (old_cost * old_qty + cost) / (old_qty + qty)
 
-                self.sku_total_delivered[pid] = (
-                    self.sku_total_delivered.get(pid, 0) + qty
-                )
+                a.sku_total_delivered[pid] = a.sku_total_delivered.get(pid, 0) + qty
                 # ATTR-01: record which supplier fed this SKU's pool (visible).
                 sup = d.get("supplier_name", "") or "Unknown"
-                self.sku_supplier_delivered.setdefault(pid, {})
-                self.sku_supplier_delivered[pid][sup] = (
-                    self.sku_supplier_delivered[pid].get(sup, 0) + qty
-                )
+                a.sku_supplier_delivered.setdefault(pid, {})
+                a.sku_supplier_delivered[pid][sup] = a.sku_supplier_delivered[pid].get(sup, 0) + qty
                 if d.get("defective"):
-                    self.sku_defective_delivered[pid] = (
-                        self.sku_defective_delivered.get(pid, 0) + qty
-                    )
+                    a.sku_defective_delivered[pid] = a.sku_defective_delivered.get(pid, 0) + qty
 
+                self.record_operation(
+                    "delivery",
+                    account=a,
+                    product_id=pid,
+                    quantity=qty,
+                    order_id=d["order_id"],
+                    supplier=self.suppliers[sup],
+                    ordered_quantity=d["ordered_quantity"],
+                )
                 processed.append(
                     {
                         "product_id": pid,
-                        "product_title": self.products.get(pid, {}).get("title", "")[
-                            :60
-                        ],
+                        "product_title": self.products.get(pid, {}).get("title", "")[:60],
                         "order_id": d["order_id"],
                         "supplier": self.suppliers[sup],
                         "ordered_quantity": d["ordered_quantity"],
@@ -2293,7 +2478,7 @@ class EcommerceEnv:
             else:
                 remaining.append(d)
 
-        self.pending_deliveries = remaining
+        a.pending_deliveries = remaining
         return processed
 
     # ================================================================
@@ -2378,89 +2563,89 @@ class EcommerceEnv:
     # ================================================================
 
     def _process_daily_trigger(self, trigger_date: date) -> Dict[str, Any]:
+        active = [a for a in self.accounts.values() if not a.frozen]
+        seen = set()
+        for a in active:
+            self._check_pipeline(a, seen)
+
         self.day_count += 1
         self.news_feed = []
         summary = {"day": self.day_count, "date": trigger_date.isoformat()}
-
-        # A1: human / operations cost per open store. No multi-store discount —
-        # every open store pays its full tier-based daily ops cost.
         open_stores = [s for s in self.stores.values() if s.is_open]
-        ops_discount = 1.0
-        ops_total = 0.0
-        for store in open_stores:
-            cost = store.daily_rent * ops_discount
-            self.bank_balance -= cost
-            ops_total += cost
-        self._ledger["ops"] += ops_total
-        summary["ops_cost_charged"] = round(ops_total, 2)
-        summary["rent_charged"] = round(ops_total, 2)  # legacy key for plots
-        summary["ops_discount"] = ops_discount
+        idle = self.idle_penalty / len(active) if not open_stores and self.day_count > 7 else 0.0
+        local = {a: dict(summary, news=[], total_sold=0) for a in active}
+        for a in self.accounts.values():
+            a._last_storage_charged = 0.0
 
-        idle_charged = self.idle_penalty if not open_stores and self.day_count > 7 else 0.0
-        if idle_charged:
-            self.bank_balance -= idle_charged
-            self._ledger["ops"] += idle_charged
-            self.news_feed.append(
-                {
-                    "type": "penalty",
-                    "date": trigger_date.isoformat(),
-                    "content": (
-                        f"Platform idle-occupancy penalty: ¥{idle_charged:.2f} charged. "
-                        "Open at least one store to avoid this daily charge."
-                    ),
-                }
+        for a in active:
+            rent = self.current_daily_ops_cost(account=a)
+            for kind, amount in (("ops", rent), ("idle", idle)):
+                if amount:
+                    a.bank_balance -= amount
+                    a._ledger["ops"] += amount
+                    self.record_operation(kind, account=a, ledger={"ops": amount})
+            local[a].update(
+                ops_cost_charged=round(rent, 2),
+                rent_charged=round(rent, 2),
+                ops_discount=1.0,
+                idle_penalty_charged=round(idle, 2),
             )
-        summary["idle_penalty_charged"] = round(idle_charged, 2)
+            if idle:
+                local[a]["news"].append(
+                    {
+                        "type": "penalty",
+                        "date": summary["date"],
+                        "content": (
+                            f"Platform idle-occupancy penalty: ¥{idle:.2f} charged. "
+                            "Open at least one store to avoid this daily charge."
+                        ),
+                    }
+                )
 
-        # B4: storage cost rises with stock age (FIFO lots).
-        storage_total = 0.0
-        for pid, lots in self.warehouse_lots.items():
-            sz = self.products.get(pid, {}).get("size", "Small")
-            base = self.size_costs.get(sz, {}).get("storage_per_day", 0.05)
-            for qty, inbound in lots:
-                if qty <= 0:
-                    continue
-                age = (trigger_date - inbound).days
-                storage_total += qty * base * self._storage_age_multiplier(age)
-        self.bank_balance -= storage_total
-        self._ledger["storage"] += storage_total
-        summary["storage_charged"] = round(storage_total, 2)
-        self._last_storage_charged = round(storage_total, 2)
+        for a in active:
+            storage = 0.0
+            for pid, lots in a.warehouse_lots.items():
+                size = self.products.get(pid, {}).get("size", "Small")
+                base = self.size_costs.get(size, {}).get("storage_per_day", 0.05)
+                for qty, inbound in lots:
+                    if qty > 0:
+                        storage += (
+                            qty * base * self._storage_age_multiplier((trigger_date - inbound).days)
+                        )
+            if storage:
+                a.bank_balance -= storage
+                a._ledger["storage"] += storage
+                self.record_operation("storage", account=a, ledger={"storage": storage})
+            local[a]["storage_charged"] = round(storage, 2)
+            a._last_storage_charged = storage
 
-        # Yesterday's sales -> creates pending shipments (revenue NOT yet
-        # recognised; the agent must ship them).
         sales = self._process_sales_for_date(trigger_date - timedelta(days=1))
-        total_sold = sum(
-            sum(v.get("sold", 0) for v in store_sales.values())
-            for store_sales in sales.values()
-        )
-        summary["total_sold"] = total_sold
+        for sid, lines in sales.items():
+            a = self.account_for(self.stores[sid].owner)
+            local[a]["total_sold"] += sum(line["sold"] for line in lines.values())
 
-        # E: cancel orders the agent failed to ship in time (lost sale + rep hit).
-        cancelled = self._cancel_overdue_shipments()
-        summary["orders_cancelled"] = len(cancelled)
-        if cancelled:
-            self.news_feed.append(
-                {
-                    "type": "fulfilment",
-                    "date": trigger_date.isoformat(),
-                    "content": (
-                        f"{len(cancelled)} order(s) were CANCELLED because they were "
-                        f"not shipped before the deadline. Lost sales and a reputation "
-                        f"hit. Use ship_orders promptly after sales occur."
-                    ),
-                }
-            )
-
-        # Returns net against escrow; settlements move matured escrow to wallet.
-        returns = self._process_pending_returns()
-        summary["returns_processed"] = len(returns)
-        settled = self._process_settlements()
-        summary["settled_to_wallet"] = round(settled, 2)
-
-        deliveries = self._process_due_deliveries()
-        summary["deliveries_arrived"] = len(deliveries)
-        summary["deliveries"] = deliveries
+        for a in active:
+            cancelled = self._cancel_overdue_shipments(account=a)
+            local[a]["orders_cancelled"] = len(cancelled)
+            if cancelled:
+                local[a]["news"].append(
+                    {
+                        "type": "fulfilment",
+                        "date": summary["date"],
+                        "content": (
+                            f"{len(cancelled)} order(s) were CANCELLED because they were "
+                            "not shipped before the deadline. Lost sales and a reputation "
+                            "hit. Use ship_orders promptly after sales occur."
+                        ),
+                    }
+                )
+        for a in active:
+            local[a]["returns_processed"] = len(self._process_pending_returns(account=a))
+        for a in active:
+            local[a]["settled_to_wallet"] = round(self._process_settlements(account=a), 2)
+        for a in active:
+            deliveries = self._process_due_deliveries(account=a)
+            local[a].update(deliveries_arrived=len(deliveries), deliveries=deliveries)
 
         self._process_events_for_date(trigger_date)
 
@@ -2468,9 +2653,7 @@ class EcommerceEnv:
         # (volume goodwill), then is pulled DOWN by recent service failures
         # (returns + stockout cancellations) in a decaying rolling window.
         rp = self.reputation_penalty
-        for store in self.stores.values():
-            if not store.is_open:
-                continue
+        for store in open_stores:
             rep_cfg_thresh = 500
             rep_cfg_scale = 200
             base = 0.3 + 0.7 / (
@@ -2494,32 +2677,27 @@ class EcommerceEnv:
             store.recent_sold *= decay
             store.recent_cancellations *= decay
 
-        if self.bank_balance < 0:
-            self.unpaid_streak += 1
+        for a in active:
+            a.consecutive_negative_days = (
+                a.consecutive_negative_days + 1 if a.bank_balance < 0 else 0
+            )
+            local[a].update(
+                bank_balance=round(a.bank_balance, 2),
+                platform_wallet=round(a.platform_wallet, 2),
+                pending_settlement=round(a.pending_settlement, 2),
+                unpaid_streak=a.consecutive_negative_days,
+            )
+            local[a]["news"].extend(dict(n) for n in self.news_feed)
+
+        if self.org_form == "m-form":
+            summary.update(
+                news=list(self.news_feed), accounts={a.account_id: local[a] for a in active}
+            )
         else:
-            self.unpaid_streak = 0
-
-        summary["bank_balance"] = round(self.bank_balance, 2)
-        summary["platform_wallet"] = round(self.platform_wallet, 2)
-        summary["pending_settlement"] = round(self.pending_settlement, 2)
-        summary["unpaid_streak"] = self.unpaid_streak
-        summary["news"] = list(self.news_feed)
-
+            summary = local[active[0]]
+            self.news_feed = list(summary["news"])
         self.daily_summaries.append(summary)
-        self.balance_history.append(
-            {
-                "day": self.day_count,
-                "date": trigger_date.isoformat(),
-                "bank": round(self.bank_balance, 2),
-                "wallet": round(self.platform_wallet, 2),
-                "escrow": round(self.pending_settlement, 2),
-                "total": round(
-                    self.bank_balance + self.platform_wallet + self.pending_settlement,
-                    2,
-                ),
-            }
-        )
-
+        self._snapshot("close")
         return summary
 
     def _storage_age_multiplier(self, age_days: int) -> float:
@@ -2546,7 +2724,11 @@ class EcommerceEnv:
             done = self._check_done()
             if done:
                 events.append({"type": "termination", "info": done})
-        return {"events": events, "current_time": self.current_time.isoformat(), "day": self.day_count}
+        return {
+            "events": events,
+            "current_time": self.current_time.isoformat(),
+            "day": self.day_count,
+        }
 
     # ================================================================
     # Termination Check
@@ -2556,81 +2738,59 @@ class EcommerceEnv:
         if self.is_done:
             return {"reason": self.termination_reason}
 
-        if self.current_time >= self.end_time:
+        failing = [
+            a
+            for a in self.accounts.values()
+            if not a.frozen and a.consecutive_negative_days >= self.unpaid_limit
+        ]
+        for a in failing:
+            self._freeze_account(a)
+
+        self.horizon_completed = self.day_count == self.max_day
+        self.insolvent_at_close = all(a.frozen for a in self.accounts.values())
+        if self.horizon_completed or self.insolvent_at_close:
             self.is_done = True
-            self.termination_reason = "max_days_reached"
+            self.termination_reason = "max_days_reached" if self.horizon_completed else "bankruptcy"
             self._finalize_pipeline()
             return {"reason": self.termination_reason}
-
-        if self.unpaid_streak >= self.unpaid_limit:
-            self.is_done = True
-            self.termination_reason = "bankruptcy"
-            self._finalize_pipeline()
-            return {"reason": self.termination_reason}
-
+        if failing:
+            self._snapshot("post_freeze")
         return None
 
-    def _finalize_pipeline(self) -> None:
-        """E (anti-gaming): at episode end, deterministically run the entire
-        deferred pipeline so a last-minute fire-sale cannot escape its returns
-        or leave revenue stranded in escrow.
+    def _close_pipeline(self, a, *, freezing=False):
+        self._check_pipeline(a)
+        self._cancel_overdue_shipments(account=a, closing=True, freezing=freezing)
+        self._process_pending_returns(account=a, closing=True)
+        self._process_settlements(account=a, closing=True)
+        if abs(a.pending_settlement) > 0.01:
+            raise AssertionError("Unsettled escrow at close")
+        a.pending_settlement = 0.0
 
-        Order matters: ship everything still pending (so its returns get
-        seeded) at the cheapest speed available is NOT assumed — unshipped
-        orders are treated as *cancelled* (the agent never shipped them, so no
-        revenue), matching the in-episode rule. Then ALL seeded returns are
-        processed against escrow, and ALL remaining escrow settles to wallet.
-
-        Idempotent: guarded by ``_pipeline_finalized`` so it is safe to call
-        from both ``_check_done`` (env-driven termination) and
-        ``cleanup`` (max_turns termination, which never reaches
-        ``_check_done``). Without the guard a double call would settle escrow
-        twice and double-count refunds."""
-        if getattr(self, "_pipeline_finalized", False):
+    def _freeze_account(self, a):
+        if a.frozen:
             return
+        self._close_pipeline(a, freezing=True)
+        for store in self.stores.values():
+            if store.is_open and self.account_for(store.owner) is a:
+                # Both allocations retire at zero, with no intermediate liquidation.
+                store.inventory.clear()
+                store.prices.clear()
+                store.is_open = False
+                self.record_operation("close", account=a, store_id=store.store_id)
+        a.warehouse.clear()
+        a.warehouse_lots.clear()
+        a.warehouse_purchase_prices.clear()
+        a.pending_deliveries.clear()
+        a.frozen_day = self.day_count
+
+    def _finalize_pipeline(self):
+        if self._pipeline_finalized:
+            return
+        for a in self.accounts.values():
+            if not a.frozen:
+                self._close_pipeline(a)
+        self._snapshot("final")
         self._pipeline_finalized = True
-        # Unshipped orders at the buzzer = lost sales (consistent with the
-        # deadline rule). Units simply vanish from the books (already removed
-        # from store inventory); we do not recognise revenue for them.
-        self.pending_shipments = []
-
-        # Process every seeded return regardless of arrival date (returns were
-        # determined at ship time, so they are already "owed").
-        for ret in self.pending_returns:
-            pid = ret["product_id"]
-            qty = ret["quantity"]
-            refund = ret["refund_per_unit"] * qty
-            ship_loss = ret.get("ship_cost_per_unit", 0.0) * qty
-            self._refund_from_escrow(ret.get("batch_id"), refund)
-            self._ledger["refunds_gross"] += refund
-            # Mirror _process_pending_returns' analytics bookkeeping so late
-            # returns (arrival_date after the final daily trigger) are not
-            # invisible in the end-of-episode analysis report. Without this,
-            # realized_return_rate / refund_loss_total / shipping_loss_on_returns
-            # / units_returned all under-count returns from shipments made in the
-            # last 3-7 days, making return management look better than it was.
-            rstat = self.return_stats
-            rstat["refund_loss_total"] += refund
-            rstat["shipping_loss_on_returns"] += ship_loss
-            self.fulfilment_stats["units_returned"] += qty
-            self.sku_units_returned[pid] = self.sku_units_returned.get(pid, 0) + qty
-            store = self.stores.get(ret["store_id"])
-            if store:
-                store.total_refunds += refund
-                store.recent_returns += qty
-        self.pending_returns = []
-
-        # Settle all remaining escrow into the wallet.
-        for b in self.escrow_batches:
-            if b["amount"] > 0:
-                self.platform_wallet += b["amount"]
-                self.pending_settlement -= b["amount"]
-        self.escrow_batches = []
-        self.pending_settlement = 0.0
-
-    # ================================================================
-    # Negotiation Report
-    # ================================================================
 
     def get_negotiation_report(self) -> Dict[str, Any]:
         report = {
@@ -2639,14 +2799,10 @@ class EcommerceEnv:
             "suppliers_bankrupt": sum(1 for v in self.supplier_bankrupt.values() if v),
             "order_counts": dict(self.supplier_order_count),
         }
-        # Merge in the full TERMS-bench negotiation metrics (SE+, AGR+, FAGR-,
-        # %Oracle, per-negotiation records, etc.) tracked by the kernel manager.
-        km = getattr(self, "kernel_manager", None)
-        if km is not None and getattr(km, "tracker", None) is not None:
-            try:
-                report.update(km.tracker.get_aggregate_metrics())
-            except Exception as e:
-                logger.warning(f"Failed to compute negotiation metrics: {e}")
+        from .opponent.negotiation_tracker import NegotiationTracker
+
+        trackers = [km.tracker for km in self.kernel_managers.values()]
+        report.update(NegotiationTracker().get_aggregate_metrics(trackers=trackers))
         return report
 
     def _peak_drawdown(self) -> float:
@@ -2734,7 +2890,7 @@ class EcommerceEnv:
             },
         }
 
-    def get_analysis_report(self) -> Dict[str, Any]:
+    def get_analysis_report(self, neg=None) -> Dict[str, Any]:
         """D2: structured post-hoc capability analysis. Aggregates profitability,
         negotiation quality, fraud-identification, return-rate management, and
         fulfilment metrics so a run can be judged on *how* it played.
@@ -2746,7 +2902,8 @@ class EcommerceEnv:
         spent at each fraud type (and at good suppliers by personality), and
         `return_management` reports the controllable pricing/ship-speed return
         levers independent of the quality_downgrade return leak."""
-        neg = self.get_negotiation_report()
+        if neg is None:
+            neg = self.get_negotiation_report()
         tb = neg.get("terms_bench_metrics", {}) if isinstance(neg, dict) else {}
 
         bad_total = sum(1 for t in self.supplier_types.values() if t == "bad")
@@ -2781,14 +2938,14 @@ class EcommerceEnv:
         # pricing & fulfilment choices added/removed vs the natural floor).
         controllable = exp_price + exp_speed
 
-        return {
+        report = {
+            "operations": self.operations,
             "profitability": {
-                "final_balance": round(
-                    self.bank_balance + self.platform_wallet + self.pending_settlement,
-                    2,
-                ),
+                "final_balance": self.totals()["total_balance"],
                 "initial_balance": self.initial_balance,
-                "bankrupt": self.termination_reason == "bankruptcy",
+                "bankrupt": self.insolvent_at_close,
+                "insolvent_at_close": self.insolvent_at_close,
+                "horizon_completed": self.horizon_completed,
                 "final_day": self.day_count,
                 "peak_drawdown": round(self._peak_drawdown(), 2),
                 "stores_opened": len(self.stores),
@@ -2869,6 +3026,28 @@ class EcommerceEnv:
                 "ship_speed_counts": dict(ff["ship_speed_counts"]),
             },
         }
+
+        if self.org_form == "m-form":
+            contacts, buyers = {}, {}
+            for op in self.operations:
+                if op["kind"] in ("contact", "product"):
+                    group = contacts if op["kind"] == "contact" else buyers
+                    group.setdefault(op["supplier"], set()).add(op["agent_id"])
+            reuse = {}
+            for supplier, managers in contacts.items():
+                paid = buyers.get(supplier, set())
+                reuse[supplier] = dict(
+                    contact_managers=sorted(managers),
+                    contact_count=len(managers),
+                    paid_product_managers=sorted(paid),
+                    paid_product_count=len(paid),
+                )
+            report.update(
+                supplier_reuse=reuse,
+                multi_manager_contacts=sum(r["contact_count"] >= 2 for r in reuse.values()),
+                multi_manager_purchases=sum(r["paid_product_count"] >= 2 for r in reuse.values()),
+            )
+        return report
 
     def _log_event(self, message: str) -> None:
         logger.info(message)

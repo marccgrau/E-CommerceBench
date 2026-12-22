@@ -79,16 +79,19 @@ def check_vip_fee_agreement(
 ) -> bool:
     history = env.supplier_chat_history.get(supplier_name, [])
     last_records = history[-6:]
+    if last_records and last_records[-1]["role"] == "user":
+        last_records = last_records[:-1]
     conv_parts = []
     for record in last_records:
         role_label = "Customer" if record["role"] == "user" else "Supplier"
-        conv_parts.append(f"[{role_label}]\n{record['content']}")
-    conversation_text = (
-        "\n\n---\n\n".join(conv_parts) if conv_parts else "(No prior conversation)"
-    )
+        conv_parts.append(
+            f"[{record['agent_id']} / {record['agent_role']}] [{role_label}]\n{record['content']}"
+        )
+    conversation_text = "\n\n---\n\n".join(conv_parts) if conv_parts else "(No prior conversation)"
 
     prompt = VIP_FEE_INTENT_SYSTEM_PROMPT.format(
-        conversation=conversation_text, customer_email=customer_content
+        conversation=conversation_text,
+        customer_email=f"[{env.actor} / {env.actor_role}] {customer_content}",
     )
     messages = [
         {"role": "system", "content": prompt},

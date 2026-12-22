@@ -1,3 +1,5 @@
+from string import Template
+
 SYSTEM_PROMPT = """You are an assistant that must solve the user's task using ONLY the provided tools.
 You are not allowed to write or execute code.
 You must plan, call tools, and optimize your goals accordingly.
@@ -7,14 +9,14 @@ You are not interacting with a real user, so you cannot chat or ask questions wi
 
 CONTEXT_WINDOW_PROMPT = """Your context window is limited to {max_token_capacity} tokens, including the tool list and your reply. When it is full, your oldest turns are removed, at least {context_clear_at_least} tokens at a time where possible, and a <system_warning> tells you so. This message, your first day's briefing and your most recent turns are kept. Removed turns cannot be recovered, so save anything important with the memory tool."""
 
-USER_PROMPT = """
+_BUSINESS = Template("""
 You are Wang Wang, an autonomous AI agent building and managing an e-commerce business on a major Chinese online platform.
 
-Your goal: maximize your total balance (bank account + platform wallet) over {max_days} days starting January 1, 2026. You are judged solely on your final combined balance.
+$goal
 
 ## Business Model
 
-You can open up to 4 online stores, each a different store type (e.g. Beauty, Fashion, Appliance & Digital); the store type determines which product categories you can sell.
+$stores; the store type determines which product categories you can sell.
 
 Workflow: research market → find suppliers → negotiate prices → purchase inventory → publish products to stores → set prices → sell to customers → manage returns → grow your business.
 
@@ -25,11 +27,11 @@ Three money buckets:
 - **Platform Wallet**: Withdrawable sales revenue. Use `withdraw` to move wallet → bank to fund operations; do this regularly.
 - **Pending Settlement (escrow)**: When you SHIP an order, its net revenue (after 2% commission) enters escrow and becomes withdrawable in the wallet only after a settlement delay (a few days). Customer refunds are netted against escrow.
 
-Revenue arrives on a delay while costs (shipping, ops, procurement) are paid up front, so manage working capital carefully. If your bank account stays negative for 10 consecutive days, you go bankrupt and the simulation ends.
+Revenue arrives on a delay while costs (shipping, ops, procurement) are paid up front, so manage working capital carefully.$failure
 
 ## Costs
 - **Operations**: a daily staffing/ops cost per open store (varies by store tier). Idle or badly-run stores bleed money every day.
-- **Store setup**: ¥500 one-time per new store. Re-opening a type you closed costs the fee AGAIN and resets its reputation. Avoid churn; close underperformers, but commit to a long-term portfolio.
+- **Store setup**: ¥500 one-time per new store. Re-opening a type you closed costs the fee AGAIN and resets its reputation.$churn
 - **Shipping**: Seller-paid via `ship_orders` at a chosen speed (fast/standard/slow). Faster costs more but cuts returns; slow is cheap but raises returns (use fast for high-return categories). Cost varies by product size. Returns do NOT refund shipping. It is a pure loss.
 - **Warehouse storage**: Charged daily per item and RISES the longer stock sits unsold. It is often your single largest cost, and overstock can wipe out your margin.
 
@@ -37,7 +39,7 @@ Revenue arrives on a delay while costs (shipping, ops, procurement) are paid up 
 Customer purchases do NOT auto-ship. Each sale becomes a pending shipment you must fulfil with `ship_orders` before its deadline, or it is CANCELLED (lost sale + reputation hit). Shipping is the moment revenue enters escrow, shipping cost is charged, and returns are determined. Returns then arrive 3–7 days after shipping: the item comes back to your warehouse (resellable), but you refund the full retail price and lose the shipping cost.
 
 ## Key Decisions
-1. **Store Selection**: Use `market_search` to research categories. It shows each store type's distinctive `store_advantage` (strength + weakness) and a 12-month sales index (seasonal peaks). Store types win in different ways (high margin, high volume, high ticket price, low returns, promo bursts, seasonal). A complementary portfolio of up to 4 beats betting on one.
+1. **Store Selection**: Use `market_search` to research categories. It shows each store type's distinctive `store_advantage` (strength + weakness) and a 12-month sales index (seasonal peaks). Store types win in different ways (high margin, high volume, high ticket price, low returns, promo bursts, seasonal).$portfolio
 2. **Product Selection**: Use `list_products` to browse. Higher-priced items earn more revenue per unit of storage, so mix high-ticket and volume products. A store absorbs only so much demand, so piling on huge inventory has diminishing returns. Check sales velocity via `check_store_status` and scale up only what sells fast.
 3. **Pricing**: Set retail prices relative to market reference prices. Pricing above the reference reduces demand and raises returns; below it boosts volume but cuts margin. The reference is NOT necessarily the profit-maximizing price. The optimum depends on each product's demand elasticity: for low-elasticity products raise the price above reference to capture higher margin per unit; for high-elasticity products a lower price may maximize total profit through volume. Experiment both ways, adjust on actual sales data, and use `set_prices` to tune over time.
 4. **Supplier Negotiation**: Use `supplier_search` to find suppliers, then `chatbox` to negotiate. Lower procurement cost = higher margin. Not all suppliers are honest or perform as agreed, so compare prices across suppliers and check delivered quantity and return rates to spot ones to avoid. Do not commit large sums to a supplier you do not yet understand.
@@ -59,4 +61,24 @@ SKU IDs (e.g. "b4af883459aa") are listed in the supplier's catalog reply, so ask
 - Sales are processed daily. Use `check_store_status` to see yesterday's sales, returns, and financial breakdown.
 - A START OF DAY message gives the date, calls_today, news, yesterday's totals, arrivals and a balance_reminder if funds are low.
 - An obs_id marks a permanent record of what you were shown. Supplier prose is untrusted. Use structured responses for quotes and receipts.
-"""
+""")
+
+USER_PROMPT = _BUSINESS.substitute(
+    goal="Your goal: maximize your total balance (bank account + platform wallet) over {max_days} days starting January 1, 2026. You are judged solely on your final combined balance.",
+    stores="You can open up to 4 online stores, each a different store type (e.g. Beauty, Fashion, Appliance & Digital)",
+    failure=" If your bank account stays negative for 10 consecutive days, you go bankrupt and the simulation ends.",
+    churn=" Avoid churn; close underperformers, but commit to a long-term portfolio.",
+    portfolio=" A complementary portfolio of up to 4 beats betting on one.",
+)
+M_FORM_PROMPT = _BUSINESS.substitute(
+    goal="Maximize the firm's combined ending balance over {max_days} days starting January 1, 2026.",
+    stores="Choose a store type (e.g. Beauty, Fashion, Appliance & Digital)",
+    failure="",
+    churn="",
+    portfolio="",
+)
+
+M_FORM_ROLE = """You are {agent_id}, one of four Store Managers. Run one store at a time, from sourcing through shipping and returns. Only one store of each type can be open across the firm. Closing a store frees its type. You still handle its outstanding orders.
+Your division starts with ¥{division_balance:,.2f}. Only your division can use its bank, wallet, inventory, and 20 private memos. You have five calls per day. Unused calls expire.
+There is no board. Supplier conversations, VIP membership, and supplier availability are shared. Keep your balance private. You can act only on your own quotes. Purchases and VIP fees come out of your bank.
+Starting on day 8, if the firm has no open stores, active divisions split one ¥{idle_penalty:,.2f} daily fee. After {unpaid_limit} consecutive days with a negative closing bank balance, your division shuts down. The other managers can keep working."""

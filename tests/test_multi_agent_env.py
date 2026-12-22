@@ -1,5 +1,6 @@
 """Offline integration checks for the shared-clock runner."""
 
+import csv
 import hashlib
 import json
 import math
@@ -137,9 +138,11 @@ class EpisodeTests(unittest.TestCase):
                 result["turn"],
                 {"day": day + 1, "round": slot + 1, "sequence": i + 1, "slots_left": 19 - slot},
             )
-        self.assertEqual(
-            len((self.root / "balance/run_0_daily_balance.csv").read_text().splitlines()), 5
-        )
+        with (self.root / "balance/run_0_daily_balance.csv").open() as fp:
+            self.assertEqual(
+                [row["phase"] for row in csv.DictReader(fp)],
+                ["opening", "close", "close", "close", "final"],
+            )
 
     def test_frozen_time_trigger_order_and_horizon(self):
         m, a = self.manager(), self.agent()

@@ -32,12 +32,19 @@ def run_episode(agents, manager, max_generations=None) -> str:
     if rest:
         raise ValueError(f"{len(agents)} agents cannot share {DAILY_ACTION_CAP} slots equally")
     env = manager.env
+    private = env.org_form == "m-form"
     while not env.is_done:
-        text = manager.briefing([a.agent_id for a in agents], per_agent)
+        if not private:
+            text = manager.briefing([a.agent_id for a in agents], per_agent)
         first = env.day_count % len(agents)
         order = agents[first:] + agents[:first]
         for agent in order:
+            if env.account_for(agent.agent_id).frozen:
+                agent.slots_left = 0
+                continue
             agent.slots_left = per_agent
+            if private:
+                text = manager.briefing([agent.agent_id], per_agent)
             _add(manager, agent, {"role": "user", "content": text}, round_=0)
         for round_ in range(1, per_agent + 1):
             for agent in order:
@@ -45,6 +52,9 @@ def run_episode(agents, manager, max_generations=None) -> str:
                     if not _take_turn(agent, manager, round_, max_generations):
                         return "max_turns_reached"
         manager.end_day()
+        for agent in agents:
+            if env.account_for(agent.agent_id).frozen:
+                agent.slots_left = 0
     return env.termination_reason
 
 

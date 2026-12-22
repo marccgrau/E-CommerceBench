@@ -14,13 +14,13 @@ class CheckStoreStatus(EcommerceBaseTool):
             "type": "function",
             "function": {
                 "name": "check_store_status",
-                "description": """Check the status of a specific store (detailed financials) or all stores (summary). Shows yesterday's revenue, returns, shipping costs, and per-product sales data.""",
+                "description": """Check the status of a specific store (detailed financials) or all your stores (summary). Shows yesterday's revenue, returns, shipping costs, and per-product sales data.""",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "store_id": {
                             "type": "string",
-                            "description": "Store ID to check. If omitted, returns summary of all stores.",
+                            "description": "Store ID to check. If omitted, returns summary of all your stores.",
                         },
                     },
                     "required": [],

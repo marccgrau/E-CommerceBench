@@ -16,7 +16,7 @@ class ReturnToWarehouse(EcommerceBaseTool):
             "type": "function",
             "function": {
                 "name": "return_to_warehouse",
-                "description": """Move products from a store shelf back to the central warehouse.""",
+                "description": """Move products from a store shelf back to your warehouse.""",
                 "parameters": {
                     "type": "object",
                     "properties": {

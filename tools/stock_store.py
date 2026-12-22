@@ -14,7 +14,7 @@ class PublishToStore(EcommerceBaseTool):
             "type": "function",
             "function": {
                 "name": "publish_to_store",
-                "description": """Publish (list) products on a store's online page with pricing. Products must be in the warehouse and their category must be allowed for the store type. Products remain physically in the warehouse (incurring storage fees) until they are sold and shipped.""",
+                "description": """Publish (list) products on a store's online page with pricing. Products must be in your warehouse and their category must be allowed for the store type. Products remain physically in your warehouse and incur storage fees until sale or liquidation.""",
                 "parameters": {
                     "type": "object",
                     "properties": {

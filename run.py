@@ -33,6 +33,7 @@ def fmt_metric(value, spec: str = ".4f", default: str = "N/A") -> str:
 def run_single(args, run_index: int = 0) -> dict:
     agent = EcommerceBenchAgent(
         model=args.model,
+        org_form=args.org_form,
         max_tokens=args.max_tokens,
         max_turns=args.max_turns,
         initial_balance=args.initial_balance,
@@ -59,7 +60,7 @@ def run_single(args, run_index: int = 0) -> dict:
         f'Termination: {result.get("termination_reason")} ({result.get("termination_detail", "N/A")})'
     )
     print(f'Final Day: {reward_meta.get("final_day", "N/A")}')
-    print(f'Final Balance: ¥{reward_meta.get("final_a", "N/A")}')
+    print(f'Final Balance: ¥{fmt_metric(reward_meta.get("final_a"), ",.2f")}')
     print(f'Reward: {reward_meta.get("final_score", "N/A")}')
 
     neg_metrics = reward_meta.get("negotiation_metrics", {})
@@ -91,6 +92,8 @@ def run_single(args, run_index: int = 0) -> dict:
             print(
                 f'  %Oracle                    ↑ : {fmt_metric(tb.get("%Oracle"), ".2f")}%'
             )
+    if result.get("termination_reason") == "max_turns_reached":
+        raise RuntimeError("Generation cap reached before episode completion")
     return result
 
 
@@ -108,6 +111,7 @@ def main():
     parser.add_argument(
         "--max-turns", type=int, help="Max replies across all agents (default unlimited)"
     )
+    parser.add_argument("--org-form", choices=("solo", "m-form"), default="solo")
     parser.add_argument("--max-days", type=int, default=365, help="Max simulation days")
     parser.add_argument(
         "--initial-balance", type=float, default=100000.0, help="Starting bank balance"

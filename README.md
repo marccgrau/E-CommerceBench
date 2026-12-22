@@ -447,6 +447,7 @@ cheap model you have a key for.
 python run.py --model gemini-3.5-flash --max-days 2 --seed 7          # smoke test
 python run.py --model gemini-3.5-flash                               # full 365-day episode
 python run.py --model gemini-3.5-flash --runs 5                      # 5 parallel episodes
+python run.py --model claude-opus-4-8 --org-form m-form --seed 7 --max-days 10
 BENCHMARK_MODEL=gemini-3.5-flash BENCHMARK_MAX_LLM_CALLS=22000 bash run.sh
 ```
 
@@ -457,6 +458,20 @@ Only the first call in a reply can run. A chatbox call takes one `uid` and at
 most one negotiation for one SKU. Results under this clock are not comparable
 with the original leaderboard.
 
+[M-Form × No-Board](docs/specs/03-mform-isolated-budgets.md) gives each of four
+Store Managers one store slot, a quarter of starting cash (¥25,000 by default),
+private stock, quotes, 20 memos and five calls per day. Ten consecutive negative
+bank closes freeze that division. Its remaining signed balance still counts
+toward the firm score. Unused calls expire.
+
+Supplier chat is shared, including anything managers type. A VIP fee buys
+membership for everyone but costs only the payer. Managers also share supplier
+availability, order timing and the idle fee. Store types cover different
+categories, and only one store of a given type can operate at once. Two managers
+can buy the same SKU but must list it in succession. The analysis file records
+store openings and closures in `operations` and separates shared supplier
+contacts from shared purchases in `supplier_reuse`.
+
 Use [a job file](docs/model_providers.md#multi-agent-jobs) to set roles,
 models and tool access. `--seed` overrides the job seed (default 20260122).
 Run `i` adds `i` to that seed. `--max-turns` optionally limits replies across
@@ -465,7 +480,12 @@ includes the output reservation.
 
 Each session writes per-run balances, observations, messages, usage and
 metrics under `log/<timestamp>_<model>/` or `--log-dir`. Use a fresh directory
-for each session. Run the offline tests with `python -m unittest tests.test_multi_agent_env -v`.
+for each session. Balance files distinguish daily `close` from `post_freeze` and
+`final` on the same date. Check both `horizon_completed` and `insolvent_at_close`
+in metadata because insolvency can occur on the last day.
+
+Run the offline tests with
+`python -m unittest tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
 
 Analysis of a finished run:
 
