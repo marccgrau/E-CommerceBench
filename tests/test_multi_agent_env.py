@@ -883,6 +883,18 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual((chat_usage["prompt_tokens"], chat_usage["cached_tokens"]), (80, 70))
         self.assertIsNone(chat_usage["reasoning_tokens"])
 
+    def test_chat_reasoning_is_kept_under_either_name(self):
+        api = self.openai.return_value.chat.completions.create
+        for name in ("reasoning_content", "reasoning"):  # OpenRouter uses the second
+            with self.subTest(name):
+                msg = NS(content="Hi", tool_calls=None, **{name: "Think."})
+                api.return_value = NS(
+                    choices=[NS(message=msg, finish_reason="stop")], model="m", usage=None
+                )
+                client = MultiProviderClient(model="test", api_key="test")
+                message = client.send(client.build_request([SYSTEM, USER], []))["message"]
+                self.assertEqual(message["reasoning_content"], "Think.")
+
     def test_npc_logs_success_and_exhausted_retries(self):
         cfg = {
             "model_name": "voice",

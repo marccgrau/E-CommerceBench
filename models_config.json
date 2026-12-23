@@ -48,6 +48,12 @@
       "effort": "xhigh",
       "rates": {"version": "2026-12-22", "input": 0.10, "cached_input": 0.01, "output": 0.50}
     },
+    "qwen4-35b-a3b": {
+      "provider": "openrouter",
+      "model_name": "qwen/qwen4-35b-a3b",
+      "extra_body": {"provider": {"only": ["modal/fp8"], "allow_fallbacks": false}},
+      "rates": {"version": "2026-12-23", "input": 0.06, "cached_input": 0.003, "output": 0.36}
+    },
     "claude-fable-5": {
       "provider": "anthropic",
       "model_name": "claude-fable-5",

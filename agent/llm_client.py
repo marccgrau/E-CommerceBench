@@ -443,7 +443,7 @@ class MultiProviderClient:
             )
             msg = choice.message
             answer = msg.content or ""
-            reasoning = getattr(msg, "reasoning_content", None)
+            reasoning = getattr(msg, "reasoning_content", None) or getattr(msg, "reasoning", None)
             for call in msg.tool_calls or []:
                 tc = _tool_call(
                     call.id, call.function.name, getattr(call.function, "arguments", None)
