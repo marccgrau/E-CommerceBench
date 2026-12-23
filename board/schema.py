@@ -223,9 +223,13 @@ def validate_b2_post(raw_args, *, author_role, max_day):
     ):
         raise ToolInputError("invalid_evidence_id", "evidence_id must match 'obs_000001'.")
     rules = _rules(entry_type, payload, max_day)
+    takes = f"this payload takes exactly: {', '.join(rules)}"
     for key in payload:
         if key not in rules:
-            _fail(f"unknown field '{key}'")
+            _fail(f"unknown field '{key}'; {takes}")
+    for key in rules:
+        if key not in payload:
+            _fail(f"missing required field '{key}'; {takes}")
     clean = {key: _admit(payload, key, rule) for key, rule in rules.items()}
     if clean.get("temporal") == "current" and clean["as_of_day"] != max_day:
         _fail(f"a current fact must have as_of_day {max_day}; use temporal 'historical' instead")

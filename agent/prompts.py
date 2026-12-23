@@ -102,22 +102,51 @@ _B1_NORMS = """Board norms (`B1`):
 - Use `board_read` (default `mode="delta"`) to read unseen teammate posts since your last read; your own posts are skipped. If many unread posts build up, only the newest whole entries that fit are returned with `omitted_count` and `omitted_id_range`. Use `mode="history"` with `from_id`/`to_id`/`limit` to inspect earlier entries without moving your cursor.
 - Board posts and reads count against your 5 calls per day, just like other tools. Teammate board posts are unverified prose; save facts you need long-term in your private `operate_memory`."""
 
-_B2_NORMS = """Board norms (`B2` — Typed Schema):
-- `board_post` accepts ONLY structured JSON with `entry_type`, `payload`, and optional `evidence_id` (`obs_000001`). Free-form prose and extra fields are rejected.
-- Allowed `entry_type` values:
-  1. `fact`: `source_kind` (`quote`|`balance`|`warehouse`|`return_trace`|`pending_terms`|`receipt`), `field`, `value`, `unit` (`CNY`|`units`|`ratio`), `temporal` (`current`|`historical`), `as_of_day`, and exact entity keys (`supplier`+`sku_id`, `scope`, `sku_id`, `pending_id`, or `order_id`; `return_trace` is SKU-only).
-  2. `fail`: delivery shortfall (`order_id`, `supplier`, `sku_id`, `ordered_quantity`, `arrived_quantity < ordered_quantity`, `as_of_day`).
-  3. `restock_request` (Store Operator only): `sku_id`, `target_quantity`, optional `store_id`.
-  4. `order_proposal` (non-binding; does not spend or enqueue payments): `supplier`, `sku_id`, `unit_price`, `quantity`, `quantity_basis` (`intent`|`pending_order`|`receipt`), `as_of_day` (plus `pending_id` or `order_id` when backed).
-  5. `decision` (enum-only intent; cannot spend): `action` (`proceed`|`hold`|`avoid`|`review`|`ack`), `target_kind`, `target_id`.
-- Use `board_read` (`mode="delta"` default, `mode="history"` cursor-neutral) exactly as documented. Board calls count against your 5 calls/day."""
-_B3_NORMS = (
-    _B2_NORMS.replace("`B2` — Typed Schema", "`B3` — Write-Gated Verified + Private Retention")
-    + """
+# The exact format that board/schema.py accepts. Only U-Form has a payment queue and operators.
+_TYPED_NORMS = Template("""Board norms (`B2` — Typed Schema):
+- `board_post` takes `entry_type`, `payload` and an optional `evidence_id` (`"obs_000001"`). There is no free text. `payload` must have exactly the fields of one form below: none missing, none added.
+- `fact`: one number you were shown.
+  `{"source_kind": "quote", "supplier": "name@wholesale.com", "sku_id": "0123456789ab", "field": "price", "value": 12.5, "unit": "CNY", "temporal": "historical", "as_of_day": 1}`
+  Each `source_kind` has its own ID fields, which replace `supplier` and `sku_id` above, and its own `field` names with a fixed `unit`:
+  - `quote`: `supplier` and `sku_id`. Fields: `price` (`CNY`).
+  - `balance`: `scope` ($scope). Fields: `bank_balance`, `platform_wallet`, `pending_settlement`, `unshipped_sales_value`, `total` (`CNY`).
+  - `warehouse`: `sku_id`. Fields: `quantity` (`units`), `purchase_price` (`CNY`).
+  - `return_trace`: `sku_id`. Fields: `total_units_delivered`, `units_sold`, `units_returned` (`units`), `realized_return_rate`, `natural_baseline_return_rate` (`ratio`).
+  - `receipt` (a completed purchase, not its delivery): `order_id`. Fields: `unit_price`, `charged_total` (`CNY`), `quantity` (`units`).$pending_fact
+- `fail`: a delivery with fewer units than ordered. A complete delivery has no entry of its own; post the `warehouse` `quantity` instead.
+  `{"order_id": 1, "supplier": "name@wholesale.com", "sku_id": "0123456789ab", "ordered_quantity": 10, "arrived_quantity": 6, "as_of_day": 1}`
+- `order_proposal`: a purchase you plan or have made. Posting it spends nothing.
+  `{"supplier": "name@wholesale.com", "sku_id": "0123456789ab", "unit_price": 12.5, "quantity": 10, "quantity_basis": "intent", "as_of_day": 1}`
+  `quantity_basis` is `"intent"` for a plan at the quoted price. For a completed purchase use `"receipt"` and add `"order_id": 1`.$pending_basis$restock
+- `decision`: your intent. It spends nothing.
+  `{"action": "proceed", "target_kind": "supplier", "target_id": "name@wholesale.com"}`
+  `action` is `proceed`, `hold`, `avoid`, `review` or `ack`. `target_kind` with its `target_id` is `supplier` (address), `sku` (SKU ID), `store_type` (such as `"beauty"`)$pending_target or `entry` (a board entry such as `"b_000001"`).
+- Values: `supplier` is the email address, not the name. `order_id`, units and days are whole numbers without quotes. CNY has at most 2 decimals, ratios (0 to 1) at most 3. `as_of_day` is the day you were shown the number. `temporal` is `"current"` if that is today, otherwise `"historical"`.
+- Use `board_read` (`mode="delta"` default, `mode="history"` cursor-neutral) exactly as documented. Board calls count against your 5 calls/day.""")
+_M_FORM_B2 = _TYPED_NORMS.substitute(
+    scope='your own ID, such as `"manager_1"`',
+    pending_fact="",
+    pending_basis="",
+    restock="",
+    pending_target="",
+)
+_U_FORM_B2 = _TYPED_NORMS.substitute(
+    scope='always `"firm"`',
+    pending_fact="\n  - `pending_terms` (a hold in the payment queue): `pending_id`. Fields: `negotiated_price`, `executable_charge` (`CNY`), `quantity` (`units`).",
+    pending_basis=' For a hold in the payment queue use `"pending_order"` and add `"pending_id": "pay_000001"`.',
+    restock='\n- `restock_request` (Store Operators only): `{"sku_id": "0123456789ab", "target_quantity": 10}`. You may add `"store_id": "store_001"`.',
+    pending_target=', `pending_payment` (such as `"pay_000001"`)',
+)
+_B3_RULES = """
 - Verification (`B3`): Every `fact`, `fail`, and `order_proposal` MUST cite a valid `evidence_id` (`obs_000001`) from your own tool outputs or daily delivery notices matching the exact entity, field, displayed value, and day (`current` balances and pending terms are rechecked live; use `historical` for dated snapshots). `restock_request` and `decision` require no `evidence_id`.
 - Unverified submissions are refused from the shared board and automatically saved in your private `operate_memory` under `"latest_rejected_draft"` (marked unverified; overwrites any prior auto-draft, or evicts your oldest manual note if all 20 slots are full).
 - Do not attempt to add/update `"latest_rejected_draft"` manually; use `operate_memory` `get`/`list`/`delete` to inspect or clear it."""
-)
+
+
+def _b3(norms):
+    title = "`B3` — Write-Gated Verified + Private Retention"
+    return norms.replace("`B2` — Typed Schema", title) + _B3_RULES
+
 
 _M_FORM_TEAM = """You share %s team board (`board_post`, `board_read`). Supplier conversations, VIP membership, and supplier availability are also shared. You may post your cash balance on the board, but keep it out of supplier conversations. You can act only on your own quotes, and purchases and VIP fees come out of your own bank.
 """
@@ -126,8 +155,8 @@ _U_FORM_TEAM = "You share %s team board (`board_post`, `board_read`). Supplier c
 M_FORM_BOARD = {
     "none": "There is no board. Supplier conversations, VIP membership, and supplier availability are shared. Keep your balance private. You can act only on your own quotes. Purchases and VIP fees come out of your bank.",
     "b1": _M_FORM_TEAM % "an open-prose" + _B1_NORMS,
-    "b2": _M_FORM_TEAM % "a typed" + _B2_NORMS,
-    "b3": _M_FORM_TEAM % "a typed" + _B3_NORMS,
+    "b2": _M_FORM_TEAM % "a typed" + _M_FORM_B2,
+    "b3": _M_FORM_TEAM % "a typed" + _b3(_M_FORM_B2),
 }
 
 U_FORM_ROLE = """You are {agent_id}. Four agents run this firm: two Store Operators (operator_1, operator_2), a Procurement Buyer (buyer) and a Treasury & Risk Controller (controller). You have five calls per day. Unused calls expire. Your 20 memos are private.
@@ -143,6 +172,6 @@ U_FORM_DUTIES = {
 
 U_FORM_BOARD = {
     "b1": _U_FORM_TEAM % "an open-prose" + _B1_NORMS,
-    "b2": _U_FORM_TEAM % "a typed" + _B2_NORMS,
-    "b3": _U_FORM_TEAM % "a typed" + _B3_NORMS,
+    "b2": _U_FORM_TEAM % "a typed" + _U_FORM_B2,
+    "b3": _U_FORM_TEAM % "a typed" + _b3(_U_FORM_B2),
 }
