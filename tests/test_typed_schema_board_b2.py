@@ -4,7 +4,9 @@ TypedBoardCase holds the scenario builders. They take board_mode, so later modes
 """
 
 import csv
+import itertools
 import json
+import re
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -17,6 +19,7 @@ from agent.prompts import M_FORM_BOARD, U_FORM_BOARD
 from board import BOARD_READ_ENVELOPE_CHARS
 from board.schema import (
     ENTRY_TYPES,
+    FACT_FIELDS,
     FIELD_TO_SOURCE,
     SKU_RE,
     STORE_TYPES,
@@ -417,6 +420,25 @@ class TypedBoardTests(TypedBoardCase):
             main("solo", nowhere)
         self.assertFalse(nowhere.exists())
 
+    def test_the_instructions_give_the_exact_format(self):
+        forms = ((M_FORM_BOARD, "store_manager"), (U_FORM_BOARD, "store_operator"))
+        for (boards, role), mode in itertools.product(forms, ("b2", "b3")):
+            text, u_form, shown = boards[mode], boards is U_FORM_BOARD, set()
+            for line in text.splitlines():
+                if head := re.match(r"- `(\w+)`", line):
+                    kind = head[1]
+                for example in re.findall(r"`(\{.*?\})`", line):
+                    args = dict(entry_type=kind, payload=json.loads(example))
+                    validate_b2_post(args, author_role=role, max_day=2)
+                    shown.add(kind)
+            self.assertEqual(set(ENTRY_TYPES) - shown, set() if u_form else {"restock_request"})
+            self.assertEqual("pay_" in text, u_form)
+            for source, fields in FACT_FIELDS.items():
+                rows = re.findall(rf"  - `{source}`.*", text)
+                self.assertEqual(len(rows), u_form or source != "pending_terms")
+                for name in (*FIELD_TO_SOURCE["fact", source][1], *fields) if rows else ():
+                    self.assertIn(f"`{name}`", rows[0])
+
     def test_the_contract_matches_the_simulator(self):
         env = self.make()
         self.assertTrue(all(SKU_RE.fullmatch(sku) for sku in env.products))
@@ -525,8 +547,13 @@ class TypedBoardTests(TypedBoardCase):
             ("order_proposal", dict(PROPOSAL, quantity=0), wrong, "quantity must be a whole"),
             ("order_proposal", dict(PROPOSAL, quantity=4.0), wrong, "quantity must be a whole"),
             ("order_proposal", dict(PROPOSAL, pending_id="pay_000001"), wrong, "unknown field"),
-            ("order_proposal", dict(backed, order_id=1), wrong, "unknown field 'order_id'"),
-            ("order_proposal", without(backed, "pending_id"), wrong, "missing required field"),
+            (
+                "order_proposal",
+                dict(backed, order_id=1),
+                wrong,
+                "quantity_basis, pending_id, as_of",
+            ),
+            ("order_proposal", without(backed, "pending_id"), wrong, "field 'pending_id'; this"),
             ("order_proposal", dict(backed, pending_id="pay_1"), wrong, "pending_id must match"),
             ("order_proposal", dict(backed, pending_id="pay_00000２"), wrong, "pending_id must"),
             ("order_proposal", dict(PROPOSAL, as_of_day=3), wrong, "as_of_day must be a whole"),

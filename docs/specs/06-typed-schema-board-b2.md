@@ -220,6 +220,8 @@ Board norms (`B2` — Typed Schema):
 - Use `board_read` (`mode="delta"` default, `mode="history"` cursor-neutral) exactly as documented. Board calls count against your 5 calls/day.
 ```
 
+**Amended after the first live runs:** half of all `B2`/`B3` posts were rejected (20 of 40), mostly because this text did not say which `field` names and ID fields go together. `agent/prompts.py` now gives the exact form of every entry type with an example. The payment-queue and `restock_request` parts appear only in U-Form. Errors about unknown or missing fields list the fields the payload takes. The schema itself is unchanged. Making the posts free-form instead would have turned `B2` into `B1`.
+
 ## 5. Acceptance Criteria Traceability
 
 | # | Ticket criterion (Issue #6) | Specified in | Proved by (Section 6) |
