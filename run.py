@@ -50,6 +50,7 @@ def run_single(args, run_index: int = 0) -> dict:
         run_index=run_index,
         seed=args.seed,
         plot_negotiations=args.plot_negotiations,
+        resume=args.resume,
     )
 
     if args.job_file:
@@ -158,9 +159,16 @@ def main():
     )
 
     parser.add_argument("--seed", type=int, help="Base seed, overriding the job file (run i adds i)")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continue the stopped run in --log-dir. Repeat its other arguments unchanged",
+    )
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
+    if args.resume and (not args.log_dir or args.runs > 1):
+        parser.error("--resume needs the --log-dir of one stopped run")
     # A job file sets its own days, which are not known here.
     long = args.max_days >= 365 and not args.job_file
     if long and args.max_turns is not None and args.max_turns <= LONGEST_YEAR:

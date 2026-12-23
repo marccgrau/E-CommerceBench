@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any, FrozenSet
 
+from . import checkpoint
+
 DAILY_ACTION_CAP = 20
 NO_TOOL_RETRIES = 2
 NUDGE = (
@@ -35,6 +37,7 @@ def run_episode(agents, manager, max_generations=None) -> str:
     env = manager.env
     private = env.org_form != "solo"  # each agent gets its own briefing
     while not env.is_done:
+        checkpoint.save(manager, agents)
         if not private:
             text = manager.briefing([a.agent_id for a in agents], per_agent)
         first = env.day_count % len(agents)

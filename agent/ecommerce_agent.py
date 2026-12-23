@@ -12,7 +12,7 @@ from context_manager.base import CLEAR_AT_LEAST, ContextManager, load_token_coun
 from tools import BASE_TOOLS, BOARD_TOOLS, TOOL_REGISTRY, UFORM_PAYMENT_TOOLS, tool_schema
 from tools.ecommerce_env import M_FORM_IDS, U_FORM_ROLE_TOOLS, U_FORM_ROSTER
 
-from . import providers
+from . import checkpoint, providers
 from .coordinator import DAILY_ACTION_CAP, AgentInstance, run_episode
 from .ecommerce_tool_manager import EcommerceToolManager
 from .llm_client import MultiProviderClient
@@ -78,6 +78,7 @@ class EcommerceBenchAgent:
         org_form="solo",
         board_mode="none",
         plot_negotiations=False,
+        resume=False,
     ):
         self.model = model
         self.max_tokens = max_tokens
@@ -86,6 +87,7 @@ class EcommerceBenchAgent:
         self.log_dir = log_dir or session_dir(model)
         self.run_index = run_index
         self.seed = seed
+        self.resume = resume
         self.defaults = dict(
             org_form=org_form,
             board_mode=board_mode,
@@ -258,17 +260,28 @@ class EcommerceBenchAgent:
         counter = count_tokens or load_token_counter(self.tokenizer_path)
         agents = self._agents(job, clients, counter)
         npc_cfg = resolve_npc_config() if supplier_llm is None else None
+        settings = checkpoint.settings_digest(agents, info, npc_cfg)
+        if self.resume:
+            checkpoint.check(self.log_dir, f"run_{self.run_index}", settings)
         manager = EcommerceToolManager.init(
-            job, log_dir=self.log_dir, npc_cfg=npc_cfg, supplier_llm=supplier_llm
+            job,
+            log_dir=self.log_dir,
+            npc_cfg=npc_cfg,
+            supplier_llm=supplier_llm,
+            settings=settings,
+            resume=self.resume,
         )
         try:
             manager.log_metadata(agents, info["max_token_capacity"], DAILY_ACTION_CAP)
-            for agent in agents:
-                for msg in agent.context.messages:
-                    manager.log_message(agent, msg, 0)
+            if self.resume:
+                checkpoint.restore(manager, agents)
+            else:
+                for agent in agents:
+                    for msg in agent.context.messages:
+                        manager.log_message(agent, msg, 0)
             job["termination_reason"] = run_episode(agents, manager, info["max_turn"])
             job["termination_detail"] = None
-        except Exception as exc:
+        except BaseException as exc:  # Ctrl+C too, so that the logs end cleanly
             job["termination_reason"] = "exception"
             job["termination_detail"] = f"{type(exc).__name__}: {exc}"
             raise
@@ -277,4 +290,5 @@ class EcommerceBenchAgent:
                 manager.cleanup(job)
             finally:
                 manager.close()
+        checkpoint.path_for(manager.log_dir, manager.run_prefix).unlink(missing_ok=True)
         return job
