@@ -546,6 +546,15 @@ which a supplier or provider reply had to be replaced, exits with an error.
 `--max-token-capacity` can lower the 128,000-token limit, which includes the
 output reservation.
 
+A run saves its state at the start of each day in `run_<i>_checkpoint.pkl`. Each
+save replaces the last one (about 3 MB), and a finished run deletes it. To
+continue a run that was stopped, repeat its command with the same `--log-dir` and
+add `--resume`. It starts again from that day's morning, drops what was logged
+after it, and lists the day under `resumed_days` in the metadata. The replies of a
+repeated day can differ. A run cannot be resumed if its settings, the simulator
+code or the data have changed, or while it is still going. Only resume runs from
+your own machine, because loading a checkpoint can execute code.
+
 Each session writes per-run balances, observations, messages, usage and
 metrics under `log/<timestamp>_<model>/` or `--log-dir`. Use a fresh directory
 for each session. Balance files distinguish daily `close` from `post_freeze` and
@@ -553,7 +562,7 @@ for each session. Balance files distinguish daily `close` from `post_freeze` and
 in metadata because insolvency can occur on the last day.
 
 Run the offline tests with
-`python -m unittest tests.test_eval_and_stage0 tests.test_write_gated_board_b3 tests.test_typed_schema_board_b2 tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
+`python -m unittest tests.test_checkpoint tests.test_eval_and_stage0 tests.test_write_gated_board_b3 tests.test_typed_schema_board_b2 tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
 
 Analysis of a finished run:
 

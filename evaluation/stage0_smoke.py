@@ -34,6 +34,7 @@ SUITE = [
     f"tests.test_{name}"
     for name in (
         "multi_agent_env",
+        "checkpoint",
         "mform_isolated_budgets",
         "open_prose_board_b1",
         "uform_order_gate",

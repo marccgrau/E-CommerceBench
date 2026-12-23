@@ -18,6 +18,7 @@ from tools.ecommerce_env import U_FORM_ROLE_TOOLS, U_FORM_ROSTER, EcommerceEnv
 from tools.opponent.supplier_llm import SupplierLLM
 from tools.validation import ToolInputError, validate_call
 
+from . import checkpoint
 from .llm_client import cost_usd, normalise_usage
 from .observations import ObservationRegistry, dumps
 from .prompts import M_FORM_BOARD, U_FORM_BOARD
@@ -42,7 +43,7 @@ class EcommerceToolManager:
     """One environment, dispatcher and audit trail per run."""
 
     @classmethod
-    def init(cls, job, *, log_dir, npc_cfg=None, supplier_llm=None):
+    def init(cls, job, *, log_dir, npc_cfg=None, supplier_llm=None, settings=None, resume=False):
         self = cls()
         self.job = job
         info = job["agent_info"]
@@ -61,6 +62,8 @@ class EcommerceToolManager:
         self._metadata = {}
         self._ecommerce_tool_map = ecommerce_tool_map
         self.sequence = self.generation_seq = 0
+        self.settings = settings  # a digest that a resumed run has to match
+        self.resumed_days = []
         self._summary = None
         self._opening_news = list(self.env.news_feed)
         self.npc_cfg = npc_cfg or {}
@@ -77,9 +80,11 @@ class EcommerceToolManager:
             def create(folder, suffix):
                 path = self.log_dir / folder / f"{self.run_prefix}_{suffix}"
                 path.parent.mkdir(parents=True, exist_ok=True)
-                return logs.enter_context(path.open("x", encoding="utf-8", buffering=1))
+                mode = "a" if resume else "x"
+                return logs.enter_context(path.open(mode, encoding="utf-8", buffering=1))
 
             self._output_log_fp = create("trajectories", "output.log")
+            checkpoint.lock(self._output_log_fp)
             self._messages_log_fp = create("trajectories", "messages.jsonl")
             self._usage_fp = create("trajectories", "usage.jsonl")
             self.registry = ObservationRegistry(create("trajectories", "observations.jsonl"))
@@ -115,7 +120,7 @@ class EcommerceToolManager:
                     header + ["account_id", "consecutive_negative_days", "frozen"]
                 )
             chatbox_dir = self.log_dir / "chatbox" / self.run_prefix
-            chatbox_dir.mkdir(parents=True)
+            chatbox_dir.mkdir(parents=True, exist_ok=resume)
             self.env.chatbox_log_dir = str(chatbox_dir)
             self._try_write_balance_from_env(self.env.start_time.date().isoformat())
             self._logs = logs.pop_all()
@@ -542,6 +547,7 @@ class EcommerceToolManager:
             )
         self._metadata.update(
             **flags,
+            resumed_days=self.resumed_days,
             final_day=day,
             termination_reason=job["termination_reason"],
             termination_detail=job.get("termination_detail"),
