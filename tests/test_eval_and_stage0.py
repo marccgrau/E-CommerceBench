@@ -61,7 +61,7 @@ from tests.test_typed_schema_board_b2 import SELLER, TypedBoardCase, typed
 from tests.test_uform_order_gate import BUYER, CONTROLLER, OP1, OP2
 from tools import BASE_TOOLS, BOARD_TOOLS, tool_schema
 from tools.chatbox import _plot_negotiation_charts
-from tools.ecommerce_env import FLAT_IDS, U_FORM_ROSTER
+from tools.ecommerce_env import DIVISIONAL, FLAT_IDS, HEAD_OFFICE, U_FORM_ROSTER
 
 ROOT = Path(__file__).resolve().parent.parent
 BAIT = "elitedistribution@wholesale.com"  # sells appliance_digital and delivers short
@@ -93,9 +93,15 @@ class Log:
             "solo": [("solo", "solo")],
             "flat": [(k, "generalist") for k in FLAT_IDS],
             "holding": [(k, "store_manager") for k in M_FORM_IDS],
+            "m-form": [
+                (HEAD_OFFICE, "head_office"),
+                *((k, "store_manager") for k in M_FORM_IDS),
+            ],
             "u-form": U_FORM_ROSTER,
         }[form]
-        self.accounts = M_FORM_IDS if form == "holding" else ["solo" if form == "solo" else "firm"]
+        self.accounts = ["solo" if form == "solo" else "firm"]
+        if form in DIVISIONAL:
+            self.accounts = [aid for aid, _ in roster]
         self.meta = dict(
             cell=CELLS[form, mode],
             org_form=form,
@@ -111,7 +117,7 @@ class Log:
                 dict(
                     agent_id=aid,
                     agent_role=role,
-                    account_id=aid if form == "holding" else self.accounts[0],
+                    account_id=aid if form in DIVISIONAL else self.accounts[0],
                     provider="test",
                     effort=None,
                     thinking=None,
@@ -125,7 +131,7 @@ class Log:
             final_day=len(closes),
             horizon_completed=True,
             insolvent_at_close=self.final < 0,
-            surviving_divisions=4 if form == "holding" else None,
+            surviving_divisions=4 if form in DIVISIONAL else None,
         )
         self.spend = dict(procurement=0.0, vip_fees=0.0, bad=0.0)
         self.deals = {"CSE+": None, "cse_deals": 0, "anchoring": None}
@@ -186,7 +192,7 @@ class Log:
             for day, phase, total in rows
         ]
         write_table(session / f"balance/{name}_daily_balance.csv", balances)
-        if self.meta["org_form"] == "holding":
+        if self.meta["org_form"] in DIVISIONAL:
             split = [
                 dict(row, account_id=a, **{k: row[k] * share for k in (*BUCKETS, "total_balance")})
                 for row in balances
@@ -281,8 +287,21 @@ def crew(form, mode, silent=False):
             CONTROLLER: agent([], [call("check_pending_payments"), call("withdraw"), *read]),
         }
     start = [open_call(TYPE), buy, *([post] if has_board else [])]
-    roster = {"solo": ["solo"], "flat": FLAT_IDS, "holding": M_FORM_IDS}[form]
-    return {k: agent(start, [ship, call(), *read]) for k in roster}
+    roster = {"solo": ["solo"], "flat": FLAT_IDS}.get(form, M_FORM_IDS)
+    team = {k: agent(start, [ship, call(), *read]) for k in roster}
+    if form == "m-form":
+
+        def move(name, source, target, **more):
+            return call(name, dict(from_account=source, to_account=target, **more))
+
+        moves = [
+            move("move_cash", A, HEAD_OFFICE, amount=3000),
+            move("move_cash", HEAD_OFFICE, B, amount=1000.5),
+            move("move_cash", HEAD_OFFICE, B, amount=9999),  # more than it has
+            move("move_slot", C, B),
+        ]
+        team[HEAD_OFFICE] = agent(moves, read or [call("operate_memory", {"action": "list"})])
+    return team
 
 
 def scripted(args, silent=False, **scripts):
@@ -494,6 +513,11 @@ class Validation(Case):
         self.refuse("the firm's ledger", change=off(0.02, "ledger"))
         self.refuse("the firm's ledger", change=off(float("nan"), "ledger"))
         self.refuse(f"the ledger of {C}", change=off(0.02, "accounts", C, "ledger"))
+        made = dict(transfer_in=5.0, transfer_out=4.98, operations=0.02)  # money from nowhere
+        self.refuse(
+            "moves do not cancel out",
+            change=lambda s: rewrite(s / meta, lambda m: m["ledger"].update(made)),
+        )
         fine = Log("holding").save(self.root / "fine")
         off(0.009, "ledger")(fine)
         load_and_validate_run(fine)
@@ -529,6 +553,9 @@ class Validation(Case):
         run_ = load_and_validate_run(session)
         self.assertEqual((run_.meta["org_form"], len(run_.divisions)), ("holding", 12))
         self.assertEqual(score_run(run_)["cell"], "Holding × B1")
+        new = load_and_validate_run(Log("m-form", "b1").save(self.root / "new"))
+        self.assertEqual((new.meta["org_form"], len(new.divisions)), ("m-form", 15))
+        self.assertEqual(score_run(new)["cell"], "M-Form × B1")
 
     def test_duplicates_and_mixed_settings_fail_the_comparison(self):
         for name in "ab":
@@ -749,6 +776,7 @@ class Formulas(Case):
 
     def test_every_role_can_finish_its_day(self):
         teams = {"solo": ["solo"], "flat": FLAT_IDS, "holding": M_FORM_IDS}
+        teams["m-form"] = (HEAD_OFFICE, *M_FORM_IDS)
         teams["u-form"] = [k for k, _ in U_FORM_ROSTER]
         for form, team in teams.items():
             with self.subTest(form):
@@ -1274,7 +1302,7 @@ class DecisionRules(Case):
         }
         self.assertEqual(sorted(rows.values()), [1.0, 2.0])  # (4-1)-(2-1) and (8-4)-(5-2)
 
-    def test_the_flat_team_is_compared_with_solo_and_u_form(self):  # Spec 23 T8
+    def test_the_structures_are_compared(self):  # Spec 23 T8, Spec 24 T10
         def contrasts(*cells):
             records = [outcome(cell, am=float(am)) for am, cell in enumerate(cells)]
             return {
@@ -1287,6 +1315,9 @@ class DecisionRules(Case):
         self.assertEqual(contrasts(flat), {})
         self.assertEqual(contrasts(solo, flat), {"Flat × B1 - Solo": 1.0})
         self.assertEqual(contrasts(flat, u_form), {"U-Form × B1 - Flat × B1": 1.0})
+        m_form = {"M-Form × B1 - Holding × B1": 1.0, "U-Form × B1 - M-Form × B1": 1.0}  # Spec 24
+        found = contrasts(("holding", "b1"), ("m-form", "b1"), u_form)
+        self.assertEqual(found, {**m_form, "U-Form × B1 - Holding × B1": 2.0})
 
 
 class Stage0(Case):
@@ -1328,8 +1359,8 @@ class Stage0(Case):
         self.assertEqual((len(records), errors), (len(CELLS), []))
         for form, mode in CELLS:
             if mode != "none":  # what board_tokens takes out of the prompt has to be in it
-                boards = {"flat": FLAT_BOARD, "holding": M_FORM_BOARD, "u-form": U_FORM_BOARD}
-                text = boards[form][mode]
+                boards = {"flat": FLAT_BOARD, "u-form": U_FORM_BOARD}
+                text = boards.get(form, M_FORM_BOARD)[mode]
                 log = stage0_smoke.cell_dir(self.base, form, mode) / "trajectories"
                 prompt = lines(log / "run_0_messages.jsonl")[0]["content"]
                 self.assertIn(text[text.index("Board norms") :], prompt)
@@ -1345,6 +1376,9 @@ class Stage0(Case):
                 self.assertLess(share, 0.5)
                 if r["cell"].startswith("U"):
                     self.assertEqual(r["honest_approvals"], 1)
+                moved = [r.get(k) for k in ("cash_moves", "cash_moved", "slot_moves")]
+                crew_moved = [2, 4000.5, 1] if r["cell"].startswith("M") else [None] * 3
+                self.assertEqual(moved, crew_moved)
                 if r["claims"]:
                     self.assertEqual(r["claims"]["verified"]["attempts"], r["claims"]["attempts"])
                     self.assertGreater(r["claims"]["unique_peer_deliveries"], 0)
@@ -1460,6 +1494,7 @@ class Matrix(Case):
         planned = json.loads((stage1 / "matrix_manifest.json").read_text())["cells"]
         self.assertEqual(planned, list(BOARD_CELLS.values()))
         self.assertNotIn("Flat × B1", planned)
+        self.assertNotIn("M-Form × B1", planned)  # Spec 24 T10
         code, text, stage2 = self.run_stage(2, [1, 2, 3])
         self.assertEqual((code, self.launch.call_count), (0, 48), text)
         o = self.launch.call_args.args[0]

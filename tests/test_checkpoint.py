@@ -11,16 +11,18 @@ from agent.ecommerce_agent import EcommerceBenchAgent
 from agent.ecommerce_tool_manager import EcommerceToolManager
 from tests.test_mform_isolated_budgets import M_FORM_IDS
 from tests.test_multi_agent_env import OPEN, SKU, Script, call, chat, count, supplier
-from tools.ecommerce_env import FLAT_IDS, U_FORM_ROSTER
+from tools.ecommerce_env import FLAT_IDS, HEAD_OFFICE, U_FORM_ROSTER
 
 DAYS = 8
 ROSTERS = {
     ("solo", "none"): ["solo"],
     ("flat", "b1"): FLAT_IDS,
     ("holding", "b1"): M_FORM_IDS,
+    ("m-form", "b1"): (HEAD_OFFICE, *M_FORM_IDS),
     ("u-form", "b3"): [key for key, _ in U_FORM_ROSTER],
 }
 PLAN = [{"product_id": SKU, "quantity": 2, "retail_price": 240}]
+MOVE = {"from_account": "manager_1", "to_account": HEAD_OFFICE}
 DECISION = {"action": "avoid", "target_kind": "sku", "target_id": SKU}
 ACTIONS = [  # calls that a role may not make are refused, which has to survive a restart too
     call("open_store", OPEN),
@@ -34,6 +36,8 @@ ACTIONS = [  # calls that a role may not make are refused, which has to survive 
     call("operate_memory", {"action": "add", "title": "sku", "content": SKU}),
     call("check_warehouse"),
     call("supplier_search", {"category": "Beauty"}),
+    call("move_cash", {**MOVE, "amount": 1000}),
+    call("move_slot", MOVE),
 ]
 
 
@@ -107,6 +111,7 @@ class CheckpointTests(unittest.TestCase):
                 self.assertFalse(any("checkpoint" in path for path in files))
                 posted = "revenue_net" if name == "solo" else "procurement"
                 self.assertGreater(meta["ledger"][posted], 0)
+                self.assertEqual("transfer_in" in meta["ledger"], name == "m-form")
 
     def test_a_run_that_cannot_be_resumed_is_left_alone(self):
         with self.assertRaisesRegex(ValueError, "Nothing to resume"):

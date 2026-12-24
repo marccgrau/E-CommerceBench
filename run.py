@@ -124,7 +124,7 @@ def main():
         "--board-mode",
         choices=BOARD_MODES,
         default="none",
-        help="Shared team board (teams only, required for U-Form, always b1 for Flat)",
+        help="Shared team board (teams only, required for U-Form, always b1 for Flat and M-Form)",
     )
     parser.add_argument("--max-days", type=int, default=365, help="Max simulation days")
     parser.add_argument(

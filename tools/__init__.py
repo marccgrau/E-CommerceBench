@@ -33,6 +33,12 @@ from .decide_payment import DecidePayment
 
 UFORM_PAYMENT_TOOLS = frozenset({"check_pending_payments", "decide_payment"})
 
+# Likewise, only the head office of an M-Form can move cash and store slots.
+from .move_cash import MoveCash
+from .move_slot import MoveSlot
+
+HEAD_OFFICE_TOOLS = frozenset({"move_cash", "move_slot"})
+
 ALL_ECOMMERCE_TOOLS = list(TOOL_REGISTRY.values())
 
 ECOMMERCE_TOOL_SCHEMAS = [tool.get_info()["function"] for tool in ALL_ECOMMERCE_TOOLS]

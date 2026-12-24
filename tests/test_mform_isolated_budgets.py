@@ -156,7 +156,12 @@ class DivisionCase(unittest.TestCase):
         self.assertTrue(all(map(math.isfinite, (total, *ledger.values()))))
         self.assertAlmostEqual(
             total,
-            opening - expenses + ledger["revenue_net"] + ledger.get("commission_reversed", 0),
+            opening
+            - expenses
+            + ledger["revenue_net"]
+            + ledger.get("commission_reversed", 0)
+            + ledger.get("transfer_in", 0)
+            - ledger.get("transfer_out", 0),
             delta=0.01,
         )
 

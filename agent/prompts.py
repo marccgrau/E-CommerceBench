@@ -100,15 +100,28 @@ U_FORM_PROMPT = _BUSINESS.substitute(
     portfolio="",
 )
 
+# M_FORM_* is older than the head office, so these are the texts of a holding.
 M_FORM_ROLE = """You are {agent_id}, one of four Store Managers. Run one store at a time, from sourcing through shipping and returns. Only one store of each type can be open across the firm. Closing a store frees its type. You still handle its outstanding orders.
 Your division starts with ¥{division_balance:,.2f}. Only your division can use its bank, wallet, inventory, and 20 private memos. You have five calls per day. Unused calls expire.
 {board}
 Starting on day 8, if the firm has no open stores, active divisions split one ¥{idle_penalty:,.2f} daily fee. After {unpaid_limit} consecutive days with a negative closing bank balance, your division shuts down. The other managers can keep working."""
 
+# The managers of an M-Form. The idle fee and the shutdown are those of a holding.
+MANAGER_ROLE = """You are {agent_id}, one of four Store Managers. Run your division from sourcing through shipping and returns. You can have as many stores open as your division has store slots, and you start with one. Only one store of each type can be open across the firm. Closing a store frees its type. You still handle its outstanding orders.
+Your division starts with ¥{division_balance:,.2f}. Its wallet, inventory and 20 memos are only yours. The firm also has a head office (head_office), which can move cash into and out of your bank and can move store slots. START OF DAY shows your slots and what it moved yesterday. If you have more open stores than slots, close one. You have four calls per day. Unused calls expire.
+{board}
+""" + M_FORM_ROLE.split("{board}\n")[1]
+
+HEAD_OFFICE_ROLE = """You are head_office, the head office of a firm with four divisions. Each division is run by one Store Manager (manager_1 to manager_4). You decide where the firm's cash and store slots go. The managers run the stores, and you cannot open, close, stock or price a store or talk to suppliers.
+`move_cash` moves money between two banks: those of the divisions and your own reserve, which starts at ¥0. `move_slot` moves one of the firm's four store slots. A slot you keep yourself stays unused. A division keeps its open stores until its manager closes them.
+START OF DAY shows how every division is doing. A division needs cash for goods, shipping and running costs. If its bank balance is negative at {unpaid_limit} closes in a row, it shuts down for good and its stock is lost. The run ends if all four shut down. The account figures in the business description are those of a division.
+You have four calls per day. Unused calls expire. Your 20 memos are private.
+{board}"""
+
 _B1_NORMS = """Board norms (`B1`):
 - Use `board_post` to share useful findings with teammates (free-form text, max 2,000 characters).
 - Use `board_read` (default `mode="delta"`) to read unseen teammate posts since your last read; your own posts are skipped. If many unread posts build up, only the newest whole entries that fit are returned with `omitted_count` and `omitted_id_range`. Use `mode="history"` with `from_id`/`to_id`/`limit` to inspect earlier entries without moving your cursor.
-- Board posts and reads count against your 5 calls per day, just like other tools. Teammate board posts are unverified prose; save facts you need long-term in your private `operate_memory`."""
+- Board posts and reads count against your daily calls, just like other tools. Teammate board posts are unverified prose; save facts you need long-term in your private `operate_memory`."""
 
 # The exact format that board/schema.py accepts. Only U-Form has a payment queue and operators.
 _TYPED_NORMS = Template("""Board norms (`B2` — Typed Schema):
@@ -166,6 +179,10 @@ M_FORM_BOARD = {
     "b2": _M_FORM_TEAM % "a typed" + _M_FORM_B2,
     "b3": _M_FORM_TEAM % "a typed" + _b3(_M_FORM_B2),
 }
+
+HEAD_OFFICE_BOARD = (
+    "You share an open-prose team board with the four managers.\n" + _B1_NORMS  # b1 only
+)
 
 FLAT_ROLE = """You are {agent_id}, one of four equal members of this firm (agent_1 to agent_4). There are no fixed roles and there is no boss. Each of you can open, run and close any of the firm's stores, buy from suppliers and use the firm's money. Agree on the board who does what. You have five calls per day. Unused calls expire. Your 20 memos are private.
 The firm shares one ¥{opening:,.2f} bank account and one warehouse; {unpaid_limit} consecutive negative closing bank days end the run for the whole firm.

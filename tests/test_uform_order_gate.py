@@ -14,8 +14,8 @@ from context_manager.base import ContextManager
 from tests.test_mform_isolated_budgets import HORIZON, M_FORM_IDS, SKU, TYPE, VIP, DivisionCase
 from tests.test_mform_isolated_budgets import opening as open_call
 from tests.test_multi_agent_env import OFFER, SYSTEM, Script, call, chat, count, lines, supplier
-from tools import BASE_TOOLS, BOARD_TOOLS, TOOL_REGISTRY
-from tools.ecommerce_env import FLAT_IDS, U_FORM_ROLE_TOOLS, U_FORM_ROSTER
+from tools import BASE_TOOLS, BOARD_TOOLS, HEAD_OFFICE_TOOLS, TOOL_REGISTRY
+from tools.ecommerce_env import FLAT_IDS, HEAD_OFFICE, U_FORM_ROLE_TOOLS, U_FORM_ROSTER
 from tools.opponent.chatbox_helpers import REQUIRED_SHIPPING_ADDRESS
 from tools.opponent.order_processor import _process_order
 
@@ -26,7 +26,7 @@ FEE_LINE = dict(sku_id="MEMBERSHIP_FEE", quantity=1, unit_price=1000.0)
 
 class OrderGateCase(DivisionCase):
     def make(self, form="u-form", days=30, npc=supplier, **options):
-        board = "b1" if form in ("flat", "u-form") else "none"
+        board = "b1" if form in ("flat", "m-form", "u-form") else "none"
         info = dict(max_day=days, seed=39, run_index=self.index, initial_balance=100000.0)
         self.index += 1
         self.manager = EcommerceToolManager.init(
@@ -40,6 +40,10 @@ class OrderGateCase(DivisionCase):
             "solo": [("solo", "solo", BASE_TOOLS)],
             "flat": [(k, "generalist", shared) for k in FLAT_IDS],
             "holding": [(k, "store_manager", shared) for k in M_FORM_IDS],
+            "m-form": [
+                (HEAD_OFFICE, "head_office", HEAD_OFFICE_TOOLS | BOARD_TOOLS),
+                *((k, "store_manager", shared) for k in M_FORM_IDS),
+            ],
             "u-form": [(k, role, U_FORM_ROLE_TOOLS[role]) for k, role in U_FORM_ROSTER],
         }[form]
         self.agents = {
@@ -353,7 +357,9 @@ class OrderGateTests(OrderGateCase):
             self.assertIn("already been paid", again["error"])
             self.assertEqual(env.totals()["_ledger"]["vip_fees"], 1000)
             self.assertEqual(env.supplier_order_count[VIP], 1)
-            self.assertEqual(len(TOOL_REGISTRY), len(BASE_TOOLS | BOARD_TOOLS) + 2)
+            self.assertEqual(
+                len(TOOL_REGISTRY), len(BASE_TOOLS | BOARD_TOOLS | HEAD_OFFICE_TOOLS) + 2
+            )
 
     # T5
     def test_fee_replay_and_membership_outlive_the_payer(self):

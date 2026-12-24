@@ -22,6 +22,8 @@ DATA_DIR = Path(__file__).parent.parent / "data"
 
 FLAT_IDS = ("agent_1", "agent_2", "agent_3", "agent_4")
 M_FORM_IDS = ("manager_1", "manager_2", "manager_3", "manager_4")
+HEAD_OFFICE = "head_office"
+DIVISIONAL = ("holding", "m-form")  # each manager has an account of its own
 U_FORM_ROSTER = (
     ("operator_1", "store_operator"),
     ("operator_2", "store_operator"),
@@ -78,8 +80,9 @@ def _share(part, whole):
 
 
 class Account:
-    def __init__(self, account_id: str, initial_balance: float):
+    def __init__(self, account_id: str, initial_balance: float, slots: int = 1):
         self.account_id = account_id
+        self.slots = slots  # open stores a division may have, not used by a shared account
         self.initial_balance = self.bank_balance = initial_balance
         self.platform_wallet = self.pending_settlement = 0.0
         self.consecutive_negative_days = 0
@@ -206,13 +209,15 @@ class EcommerceEnv:
         *,
         org_form="solo",
     ):
-        if org_form not in ("solo", "flat", "holding", "u-form"):
+        if org_form not in ("solo", "flat", *DIVISIONAL, "u-form"):
             raise ValueError("Unsupported org_form")
         if type(initial_balance) not in (int, float) or not 0 < initial_balance < math.inf:
             raise ValueError("initial_balance must be positive and finite")
         self.org_form = org_form
-        keys = M_FORM_IDS if org_form == "holding" else ("firm",)
+        keys = M_FORM_IDS if self.divisional else ("firm",)
         self.accounts = {key: Account(key, initial_balance / len(keys)) for key in keys}
+        if org_form == "m-form":
+            self.accounts = {HEAD_OFFICE: Account(HEAD_OFFICE, 0.0, slots=0), **self.accounts}
         self.rng = random.Random(seed)
         self.seed = seed
         self.idle_penalty = idle_penalty
@@ -367,8 +372,17 @@ class EcommerceEnv:
         self._process_events_for_date(self.current_time.date())
         self._snapshot("opening")
 
+    @property
+    def divisional(self):
+        return self.org_form in DIVISIONAL
+
+    @property
+    def divisions(self):
+        """The accounts that do business, so all but the reserve of a head office."""
+        return [a for a in self.accounts.values() if a.account_id != HEAD_OFFICE]
+
     def account_for(self, agent_id):
-        return self.accounts[agent_id if self.org_form == "holding" else "firm"]
+        return self.accounts[agent_id if self.divisional else "firm"]
 
     @property
     def account(self):
@@ -380,7 +394,9 @@ class EcommerceEnv:
     @property
     def store_limit(self):
         """Stores one agent may have open at once."""
-        return {"holding": 1, "u-form": MAX_STORES_PER_OPERATOR}.get(self.org_form, self.max_stores)
+        if self.divisional:
+            return self.account.slots
+        return MAX_STORES_PER_OPERATOR if self.org_form == "u-form" else self.max_stores
 
     def _hide_treasury(self, result):
         """In U-Form only the Controller sees the firm's balances."""
@@ -413,14 +429,14 @@ class EcommerceEnv:
         totals["_ledger"] = {k: math.fsum(a._ledger.get(k, 0) for a in accounts) for k in keys}
         return totals
 
-    def record_operation(self, kind, *, account=None, ledger=None, **fields):
-        """Automatic work has an explicit account and no current caller."""
-        if account is None:
-            account = self.account
+    def record_operation(self, kind, *, account=None, by_caller=False, ledger=None, **fields):
+        """Automatic work has an explicit account and no current caller, unless by_caller is set."""
+        if account is None or by_caller:
+            account = account or self.account
             actor, role, day = self.actor, self.actor_role, self.day_count + 1
         else:
             day = self.day_count
-            if self.org_form == "holding":
+            if self.divisional:
                 actor, role = account.account_id, "store_manager"
             else:
                 actor = role = self.system_actor
@@ -636,7 +652,10 @@ class EcommerceEnv:
         # An agent that may hold every store of the firm gets the firm's own message below.
         if self.store_limit < self.max_stores and mine >= self.store_limit:
             held = "an open store" if self.store_limit == 1 else f"{self.store_limit} open stores"
-            return {"success": False, "error": f"You already have {held}."}
+            error = f"You already have {held}."
+            if self.org_form == "m-form":
+                error = f"Your division has {self.store_limit} store slots and {mine} open stores."
+            return {"success": False, "error": error}
         if sum(s.is_open for s in self.stores.values()) >= self.max_stores:
             return {
                 "success": False,
@@ -1367,6 +1386,109 @@ class EcommerceEnv:
             "total_value": round(total_value, 2),
             "items": items,
         }
+
+    # ================================================================
+    # Head Office
+    # ================================================================
+
+    def _open_stores(self, account):
+        return [
+            s for s in self.stores.values() if s.is_open and self.account_for(s.owner) is account
+        ]
+
+    def _move_error(self, a, b, slot=False):
+        if a is b:
+            return "from_account and to_account must be different."
+        for account in (b,) if slot else (a, b):  # the slot of a failed division can be used again
+            if account.frozen:
+                return f"{account.account_id} has shut down."
+
+    def move_cash(self, source, target, amount):
+        a, b = self.accounts[source], self.accounts[target]
+        if error := self._move_error(a, b):
+            return {"success": False, "error": error}
+        if amount <= 0:
+            return {"success": False, "error": "The amount must be more than 0."}
+        moved = min(amount, a.bank_balance)
+        if amount - moved > 0.005 or moved <= 0:  # what is shown is rounded, as in withdraw
+            return {"success": False, "error": f"{source} has ¥{a.bank_balance:.2f} in its bank."}
+        for account, sign, entry in ((a, -1, "transfer_out"), (b, 1, "transfer_in")):
+            account.bank_balance += sign * moved
+            account._ledger[entry] = account._ledger.get(entry, 0.0) + moved
+            self.record_operation(
+                "transfer", account=account, by_caller=True, ledger={entry: moved}
+            )
+        return {
+            "success": True,
+            "moved": round(moved, 2),
+            "bank_balances": {x.account_id: round(x.bank_balance, 2) for x in (a, b)},
+        }
+
+    def move_slot(self, source, target):
+        a, b = self.accounts[source], self.accounts[target]
+        if error := self._move_error(a, b, slot=True):
+            return {"success": False, "error": error}
+        if not a.slots:
+            return {"success": False, "error": f"{source} has no store slot."}
+        for account, change in ((a, -1), (b, 1)):
+            account.slots += change
+            self.record_operation("slot", account=account, by_caller=True, change=change)
+        result = {"success": True, "store_slots": {source: a.slots, target: b.slots}}
+        if (open_ := len(self._open_stores(a))) > a.slots:
+            result["note"] = (
+                f"{source} now has more open stores ({open_}) than slots ({a.slots}). They stay "
+                "open until its manager closes them, and they still count toward the firm's limit "
+                f"of {self.max_stores} open stores."
+            )
+        return result
+
+    def moves_yesterday(self, account):
+        """What the head office moved into (+) and out of (-) one account on the last action day."""
+        moves = []
+        for op in self.operations:
+            if op["account_id"] == account.account_id and op["day"] == self.day_count:
+                if op["kind"] == "slot":
+                    moves.append({"slots": op["change"]})
+                elif op["kind"] == "transfer":
+                    paid, got = (op["ledger"].get(k, 0) for k in ("transfer_out", "transfer_in"))
+                    moves.append({"cash": round(got - paid, 2)})
+        return moves
+
+    def head_office_report(self):
+        """How every division is doing. Moved cash counts as neither profit nor loss."""
+        closes = [h["accounts"] for h in self.balance_history if h["phase"] != "post_freeze"]
+
+        def result(accounts, a):
+            row = accounts[a.account_id]
+            moved = row["ledger"].get("transfer_in", 0) - row["ledger"].get("transfer_out", 0)
+            return row["total"] - a.initial_balance - moved
+
+        divisions = {}
+        for a in self.divisions:
+            if a.frozen:
+                divisions[a.account_id] = dict(shut_down_on_day=a.frozen_day, store_slots=a.slots)
+                continue
+            to_date = result(closes[-1], a)
+            stock = math.fsum(
+                q * a.warehouse_purchase_prices.get(pid, 0)
+                for pid, lots in a.warehouse_lots.items()
+                for q, _ in lots
+            )
+            divisions[a.account_id] = dict(
+                bank_balance=round(a.bank_balance, 2),
+                platform_wallet=round(a.platform_wallet, 2),
+                pending_settlement=round(a.pending_settlement, 2),
+                stock_at_cost=round(stock, 2),
+                result_to_date=round(to_date, 2),
+                result_last_30_days=round(to_date - result(closes[-31:][0], a), 2),
+                store_slots=a.slots,
+                open_stores=[s.store_type for s in self._open_stores(a)],
+                negative_days=a.consecutive_negative_days,
+            )
+        office = self.accounts[HEAD_OFFICE]
+        return dict(
+            reserve=round(office.bank_balance, 2), store_slots=office.slots, divisions=divisions
+        )
 
     # ================================================================
     # Return-source attribution
@@ -2632,7 +2754,7 @@ class EcommerceEnv:
     # ================================================================
 
     def _process_daily_trigger(self, trigger_date: date) -> Dict[str, Any]:
-        active = [a for a in self.accounts.values() if not a.frozen]
+        active = [a for a in self.divisions if not a.frozen]
         seen = set()
         for a in active:
             self._check_pipeline(a, seen)
@@ -2758,7 +2880,7 @@ class EcommerceEnv:
             )
             local[a]["news"].extend(dict(n) for n in self.news_feed)
 
-        if self.org_form == "holding":
+        if self.divisional:
             summary.update(
                 news=list(self.news_feed), accounts={a.account_id: local[a] for a in active}
             )
@@ -2816,7 +2938,7 @@ class EcommerceEnv:
             self._freeze_account(a)
 
         self.horizon_completed = self.day_count == self.max_day
-        self.insolvent_at_close = all(a.frozen for a in self.accounts.values())
+        self.insolvent_at_close = all(a.frozen for a in self.divisions)
         if self.horizon_completed or self.insolvent_at_close:
             self.is_done = True
             self.termination_reason = "max_days_reached" if self.horizon_completed else "bankruptcy"
@@ -3099,7 +3221,7 @@ class EcommerceEnv:
 
         if self.payment_queue:
             report["payment_proposals"] = self.payment_queue.export_for_analysis()
-        if self.org_form == "holding":
+        if self.divisional:
             contacts, buyers = {}, {}
             for op in self.operations:
                 if op["kind"] in ("contact", "product"):

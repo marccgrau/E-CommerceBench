@@ -9,8 +9,22 @@ from pathlib import Path
 
 from board import BOARD_MODES
 from context_manager.base import CLEAR_AT_LEAST, ContextManager, load_token_counter
-from tools import BASE_TOOLS, BOARD_TOOLS, TOOL_REGISTRY, UFORM_PAYMENT_TOOLS, tool_schema
-from tools.ecommerce_env import FLAT_IDS, M_FORM_IDS, U_FORM_ROLE_TOOLS, U_FORM_ROSTER
+from tools import (
+    BASE_TOOLS,
+    BOARD_TOOLS,
+    HEAD_OFFICE_TOOLS,
+    TOOL_REGISTRY,
+    UFORM_PAYMENT_TOOLS,
+    tool_schema,
+)
+from tools.ecommerce_env import (
+    DIVISIONAL,
+    FLAT_IDS,
+    HEAD_OFFICE,
+    M_FORM_IDS,
+    U_FORM_ROLE_TOOLS,
+    U_FORM_ROSTER,
+)
 
 from . import checkpoint, providers
 from .coordinator import DAILY_ACTION_CAP, AgentInstance, run_episode
@@ -21,9 +35,12 @@ from .prompts import (
     FLAT_BOARD,
     FLAT_PROMPT,
     FLAT_ROLE,
+    HEAD_OFFICE_BOARD,
+    HEAD_OFFICE_ROLE,
     M_FORM_BOARD,
     M_FORM_PROMPT,
     M_FORM_ROLE,
+    MANAGER_ROLE,
     SYSTEM_PROMPT,
     U_FORM_BOARD,
     U_FORM_DUTIES,
@@ -32,7 +49,7 @@ from .prompts import (
     USER_PROMPT,
 )
 
-ORG_FORMS = ("solo", "flat", "holding", "u-form")
+ORG_FORMS = ("solo", "flat", *DIVISIONAL, "u-form")
 
 
 def load_models_config():
@@ -116,10 +133,14 @@ class EcommerceBenchAgent:
         if org_form == "flat":
             prompt = FLAT_PROMPT
             team = [(aid, "generalist", available) for aid in FLAT_IDS]
-        elif org_form == "holding":
+        elif org_form in DIVISIONAL:
             prompt = M_FORM_PROMPT
             opening /= len(M_FORM_IDS)
             team = [(aid, "store_manager", available) for aid in M_FORM_IDS]
+            if org_form == "m-form":
+                office = HEAD_OFFICE_TOOLS | BOARD_TOOLS | {"operate_memory", "finish_day"}
+                team.insert(0, (HEAD_OFFICE, "head_office", office))
+                available |= HEAD_OFFICE_TOOLS
         elif org_form == "u-form":
             prompt = U_FORM_PROMPT
             available |= UFORM_PAYMENT_TOOLS
@@ -141,7 +162,7 @@ class EcommerceBenchAgent:
                 or not all(isinstance(spec, dict) for spec in roster)
                 or [spec.get("agent_id") for spec in roster] != [aid for aid, _, _ in team]
             ):
-                raise ValueError(f"{label} requires its four agents in canonical order")
+                raise ValueError(f"{label} requires its {len(team)} agents in canonical order")
         messages = job.get("messages")
         if messages is None:
             business = prompt.replace("{max_days}", str(info["max_day"])).replace(
@@ -182,11 +203,16 @@ class EcommerceBenchAgent:
                         board=FLAT_BOARD[board_mode],
                         unpaid_limit=info["unpaid_limit"],
                     )
-                elif org_form == "holding":
-                    mandatory = M_FORM_ROLE.format(
+                elif org_form in DIVISIONAL:
+                    text, board = M_FORM_ROLE, M_FORM_BOARD[board_mode]
+                    if aid == HEAD_OFFICE:
+                        text, board = HEAD_OFFICE_ROLE, HEAD_OFFICE_BOARD
+                    elif org_form == "m-form":
+                        text = MANAGER_ROLE
+                    mandatory = text.format(
                         agent_id=aid,
                         division_balance=opening,
-                        board=M_FORM_BOARD[board_mode],
+                        board=board,
                         idle_penalty=info["idle_penalty"],
                         unpaid_limit=info["unpaid_limit"],
                     )
@@ -267,8 +293,8 @@ class EcommerceBenchAgent:
             raise ValueError(f"Expected an org_form in {ORG_FORMS}, a board_mode in {BOARD_MODES}")
         if info["org_form"] == "solo" and info["board_mode"] != "none":
             raise ValueError("Solo runs require board_mode='none'.")
-        if info["org_form"] == "flat" and info["board_mode"] != "b1":
-            raise ValueError("Flat requires board_mode='b1'.")
+        if info["org_form"] in ("flat", "m-form") and info["board_mode"] != "b1":
+            raise ValueError(f"{info['org_form'].title()} requires board_mode='b1'.")
         if info["org_form"] == "u-form" and info["board_mode"] == "none":
             raise ValueError("U-Form requires a board mode (b1, b2, or b3).")
         opening = info["initial_balance"]
