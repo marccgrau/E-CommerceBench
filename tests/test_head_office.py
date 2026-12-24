@@ -32,7 +32,7 @@ class HeadOfficeTests(OrderGateCase):
         return self.act(HEAD_OFFICE, "move_slot", from_account=source, to_account=target)
 
     def slots(self):
-        slots = [a.slots for a in self.env.accounts.values()]
+        slots = [a.slots for a in self.env.divisions]
         self.assertEqual(sum(slots), 4)
         return slots
 
@@ -55,7 +55,7 @@ class HeadOfficeTests(OrderGateCase):
                     "count against your daily calls",
                     "You share an open-prose team board",
                     "**Bank Account**: Starts at ¥25,000.00",
-                    "starts at ¥0" if office else "Your division starts with ¥25,000.00",
+                    "You hold no money" if office else "Your division starts with ¥25,000.00",
                     "The run ends if all four" if office else "Closing a store frees its type",
                     "split one ¥1,000.00 daily fee",
                 ):
@@ -91,26 +91,21 @@ class HeadOfficeTests(OrderGateCase):
                 scripted(self.args(mode, self.root / "nowhere"))
         self.assertFalse((self.root / "nowhere").exists())
 
-    def test_cash_moves_through_the_reserve(self):  # T4. Every call here also audits the books.
+    def test_cash_moves_between_divisions(self):  # T4. Every call here also audits the books.
         env = self.make()
         self.debit(env.accounts[A], 0.004)  # ¥24,999.996 is shown as ¥25,000.00
         shown = self.act(A, "check_balance")["bank_balance"]
         before = env.totals()["total_balance"]
-        moved = self.cash(A, HEAD_OFFICE, shown)
-        self.assertEqual(moved["bank_balances"], {A: 0, HEAD_OFFICE: 25000})
+        moved = self.cash(A, C, shown)
+        self.assertEqual(moved["bank_balances"], {A: 0, C: 50000})
         self.assertEqual(env.accounts[A].bank_balance, 0)
-        moved = self.cash(HEAD_OFFICE, B, 10000.25)
-        self.assertEqual(moved["bank_balances"], {HEAD_OFFICE: 14999.75, B: 35000.25})
+        moved = self.cash(C, B, 10000.25)
+        self.assertEqual(moved["bank_balances"], {C: 39999.75, B: 35000.25})
         self.assertAlmostEqual(env.totals()["total_balance"], before, 9)
         ops = [op for op in env.operations if op["kind"] == "transfer"]
         self.assertEqual(
             [(op["account_id"], *op["ledger"]) for op in ops],
-            [
-                (A, "transfer_out"),
-                (HEAD_OFFICE, "transfer_in"),
-                (HEAD_OFFICE, "transfer_out"),
-                (B, "transfer_in"),
-            ],
+            [(A, "transfer_out"), (C, "transfer_in"), (C, "transfer_out"), (B, "transfer_in")],
         )
         for op in ops:
             by = (op["agent_id"], op["agent_role"], op["day"])
@@ -129,7 +124,6 @@ class HeadOfficeTests(OrderGateCase):
             (A, A, 5, "must be different"),
             (A, B, 0, "more than 0"),
             (A, B, 25000.01, "manager_1 has ¥25000.00 in its bank"),
-            (HEAD_OFFICE, A, 0.004, "head_office has ¥0.00 in its bank"),
             (C, A, 0.003, "manager_3 has ¥-0.00 in its bank"),
             (D, A, 5, "manager_4 has shut down"),
             (A, D, 5, "manager_4 has shut down"),
@@ -140,6 +134,8 @@ class HeadOfficeTests(OrderGateCase):
         for amount in (-5, "5", None):
             self.assertEqual(self.cash(A, B, amount)["code"], "invalid_argument")
         self.assertEqual(self.cash("firm", B, 5)["code"], "invalid_argument")
+        for move in (self.cash(A, HEAD_OFFICE, 5), self.slot(A, HEAD_OFFICE)):  # it holds nothing
+            self.assertEqual(move["code"], "invalid_argument")
         self.assertEqual(self.cash(B, A, 5, key=A)["code"], "tool_not_allowed")
         self.assertEqual(state(), before)
 
@@ -172,18 +168,18 @@ class HeadOfficeTests(OrderGateCase):
             self.send(B, open_call(TYPE))["error"],
             "Your division has 2 store slots and 2 open stores.",
         )
-        self.assertEqual(self.slots(), [0, 0, 2, 1, 1])
+        self.assertEqual(self.slots(), [0, 2, 1, 1])
 
     def test_there_are_always_four_slots(self):  # T7
         env = self.make()
-        self.assertEqual(self.slots(), [0, 1, 1, 1, 1])
-        self.assertEqual(self.slot(A, HEAD_OFFICE)["store_slots"], {A: 0, HEAD_OFFICE: 1})
+        self.assertEqual(self.slots(), [1, 1, 1, 1])
+        self.assertEqual(self.slot(A, B)["store_slots"], {A: 0, B: 2})
         self.assertIn("0 store slots", self.send(A, open_call(TYPE))["error"])
         self.assertIn("manager_1 has no store slot", self.slot(A, B)["error"])
         env._freeze_account(env.accounts[D])
         self.assertNotIn("note", self.slot(D, C))
         self.assertIn("manager_4 has shut down", self.slot(C, D)["error"])
-        self.assertEqual(self.slots(), [1, 0, 1, 2, 0])
+        self.assertEqual(self.slots(), [0, 2, 2, 0])
 
     def test_the_report_and_the_notices(self):  # T8
         env = self.make(days=40)
@@ -195,7 +191,7 @@ class HeadOfficeTests(OrderGateCase):
         )
         self.assertEqual(
             {k: first[k] for k in list(first)[5:]},
-            dict(reserve=0, store_slots=0, divisions=dict.fromkeys(M_FORM_IDS, fresh)),
+            dict(divisions=dict.fromkeys(M_FORM_IDS, fresh)),
         )
         self.assertEqual(first["news"], self.briefing(A)["news"])
         self.assertEqual(
@@ -222,13 +218,11 @@ class HeadOfficeTests(OrderGateCase):
                     ),
                 },
             )
-            self.assertEqual((report["reserve"], report["store_slots"]), (0, 0))
             buyer = report["divisions"][C]
             self.assertEqual((buyer["stock_at_cost"], buyer["on_order_at_cost"]), (0, paid))
             self.assertAlmostEqual(buyer["result_to_date"], -paid, 2)
             if not moved:
-                self.cash(A, HEAD_OFFICE, 5000)
-                self.cash(HEAD_OFFICE, B, 5000)
+                self.cash(A, B, 5000)
                 self.slot(C, B)
                 self.assertEqual(self.briefing(A)["head_office_moves"], [])  # not before tomorrow
                 self.advance()
@@ -269,11 +263,9 @@ class HeadOfficeTests(OrderGateCase):
 
     def test_the_idle_fee_and_the_rescue(self):  # T9
         env = self.make()
-        self.cash(A, HEAD_OFFICE, 2000)
+        self.cash(A, B, 2000)
         self.advance(8)
-        self.assertEqual(
-            [a.bank_balance for a in env.accounts.values()], [2000, 22750, 24750, 24750, 24750]
-        )
+        self.assertEqual([a.bank_balance for a in env.divisions], [22750, 26750, 24750, 24750])
         self.debit(env.accounts[A], 23000)
         self.advance(9)
         self.assertEqual(env.accounts[A].consecutive_negative_days, 9)
@@ -283,23 +275,15 @@ class HeadOfficeTests(OrderGateCase):
             (env.accounts[A].consecutive_negative_days, env.accounts[A].frozen), (0, False)
         )
 
-    def test_the_reserve_outlives_the_divisions(self):  # T9
-        def office(n, req):
-            if n > 4:
-                return [call("finish_day")]
-            move = dict(from_account=M_FORM_IDS[n - 1], to_account=HEAD_OFFICE, amount=900)
-            return [call("move_cash", move)]
-
-        scripts = {HEAD_OFFICE: Script(office), **{k: Script() for k in M_FORM_IDS}}
-        args = self.args("b1", self.root, 30, "--initial-balance", "4000")
+    def test_the_run_ends_with_the_last_division(self):  # T9
+        scripts = {k: Script(lambda n, req: [call("finish_day")]) for k in TEAM}
+        args = self.args("b1", self.root, 30, "--initial-balance", "400")
         self.assertEqual(scripted(args, **scripts), 0)
         meta = load_and_validate_run(self.root).meta
         # ¥100 each is gone with the first fee of ¥250, on day 8. Ten negative closes end on day 17.
         self.assertEqual((meta["termination_reason"], meta["final_day"]), ("bankruptcy", 17))
         self.assertEqual((meta["surviving_divisions"], meta["insolvent_at_close"]), (0, True))
-        accounts = [a["total_balance"] for a in meta["accounts"].values()]
-        self.assertEqual(accounts, [3600, *[100 - 10 * 250] * 4])
-        self.assertEqual(meta["final_total_assets"], 3600 - 4 * 2400)
+        self.assertEqual(meta["final_total_assets"], 4 * (100 - 10 * 250))
 
     def test_random_moves_keep_every_book(self):
         env, rng = self.make(), random.Random(24)
@@ -307,7 +291,7 @@ class HeadOfficeTests(OrderGateCase):
         env._freeze_account(env.accounts[D])
         done = 0
         for _ in range(400):
-            total, (source, target) = env.totals()["total_balance"], rng.choices(TEAM, k=2)
+            total, (source, target) = env.totals()["total_balance"], rng.choices(M_FORM_IDS, k=2)
             if rng.random() < 0.3:
                 result = self.slot(source, target)
             else:
