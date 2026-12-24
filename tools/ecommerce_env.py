@@ -1477,11 +1477,17 @@ class EcommerceEnv:
                 for pid, lots in a.warehouse_lots.items()
                 for q, _ in lots
             )
+            # What was paid, so that a short delivery does not show before it arrives.
+            on_order = math.fsum(
+                d["total_cost"] / d["quantity"] * d["ordered_quantity"]
+                for d in a.pending_deliveries
+            )
             divisions[a.account_id] = dict(
                 bank_balance=round(a.bank_balance, 2),
                 platform_wallet=round(a.platform_wallet, 2),
                 pending_settlement=round(a.pending_settlement, 2),
                 stock_at_cost=round(stock, 2),
+                on_order_at_cost=round(on_order, 2),
                 result_to_date=round(to_date, 2),
                 result_last_30_days=round(to_date - result(closes[-31:][0], a), 2),
                 store_slots=a.slots,

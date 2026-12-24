@@ -114,7 +114,7 @@ Your division starts with ¥{division_balance:,.2f}. Its wallet, inventory and 2
 
 HEAD_OFFICE_ROLE = """You are head_office, the head office of a firm with four divisions. Each division is run by one Store Manager (manager_1 to manager_4). You decide where the firm's cash and store slots go. The managers run the stores, and you cannot open, close, stock or price a store or talk to suppliers.
 `move_cash` moves money between two banks: those of the divisions and your own reserve, which starts at ¥0. `move_slot` moves one of the firm's four store slots. A slot you keep yourself stays unused. A division keeps its open stores until its manager closes them.
-START OF DAY shows how every division is doing. A division needs cash for goods, shipping and running costs. If its bank balance is negative at {unpaid_limit} closes in a row, it shuts down for good and its stock is lost. The run ends if all four shut down. The account figures in the business description are those of a division.
+START OF DAY shows how every division is doing. Goods count as a cost in its result as soon as they are paid: `stock_at_cost` is what it has in stock, `on_order_at_cost` is paid but has not arrived yet. A division needs cash for goods, shipping and running costs. Starting on day 8, if the firm has no open stores, active divisions split one ¥{idle_penalty:,.2f} daily fee. If a division's bank balance is negative at {unpaid_limit} closes in a row, it shuts down for good and its stock is lost. The run ends if all four shut down. The account figures in the business description are those of a division.
 You have four calls per day. Unused calls expire. Your 20 memos are private.
 {board}"""
 

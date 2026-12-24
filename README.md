@@ -502,10 +502,10 @@ consecutive negative bank closes end the run for all four. Flat runs only with
 
 [M-Form × B1](docs/specs/24-head-office.md) is Holding × B1 with a head office as
 fifth agent, so each agent has four calls per day. The head office does not run
-stores. Its report each morning shows the cash, stock, result and stores of every
-division. With `move_cash` it moves bank money between the divisions and its own
-reserve, which starts at ¥0, and with `move_slot` it moves the firm's four store
-slots. A division that loses its slot keeps its open store until its manager
+stores. Its report each morning shows the cash, stock, goods on order, result and
+stores of every division. With `move_cash` it moves bank money between the
+divisions and its own reserve, which starts at ¥0, and with `move_slot` it moves
+the firm's four store slots. A division that loses its slot keeps its open store until its manager
 closes it. The head office pays no idle fee, and its reserve counts toward the
 firm score. The run ends once all four divisions have shut down. M-Form runs only
 with `--board-mode b1`.

@@ -56,7 +56,8 @@ class HeadOfficeTests(OrderGateCase):
                     "You share an open-prose team board",
                     "**Bank Account**: Starts at ¥25,000.00",
                     "starts at ¥0" if office else "Your division starts with ¥25,000.00",
-                    "The run ends if all four" if office else "split one ¥1,000.00 daily fee",
+                    "The run ends if all four" if office else "Closing a store frees its type",
+                    "split one ¥1,000.00 daily fee",
                 ):
                     self.assertEqual(prompt.count(once), 1, once)
                 self.assertNotRegex(
@@ -189,7 +190,7 @@ class HeadOfficeTests(OrderGateCase):
         first = self.briefing(HEAD_OFFICE)
         fresh = dict(
             **dict(bank_balance=25000, platform_wallet=0, pending_settlement=0, stock_at_cost=0),
-            **dict(result_to_date=0, result_last_30_days=0),
+            **dict(on_order_at_cost=0, result_to_date=0, result_last_30_days=0),
             **dict(store_slots=1, open_stores=[], negative_days=0),
         )
         self.assertEqual(
@@ -222,6 +223,9 @@ class HeadOfficeTests(OrderGateCase):
                 },
             )
             self.assertEqual((report["reserve"], report["store_slots"]), (0, 0))
+            buyer = report["divisions"][C]
+            self.assertEqual((buyer["stock_at_cost"], buyer["on_order_at_cost"]), (0, paid))
+            self.assertAlmostEqual(buyer["result_to_date"], -paid, 2)
             if not moved:
                 self.cash(A, HEAD_OFFICE, 5000)
                 self.cash(HEAD_OFFICE, B, 5000)
@@ -238,11 +242,17 @@ class HeadOfficeTests(OrderGateCase):
                 D: (1, []),
             },
         )
+        [order] = env.accounts[C].pending_deliveries
+        cheat = dict(order, quantity=1, total_cost=order["total_cost"] / order["quantity"])
+        env.accounts[C].pending_deliveries = [cheat]  # nobody can know this before it arrives
+        self.assertEqual(self.briefing(HEAD_OFFICE)["divisions"][C]["on_order_at_cost"], paid)
+        env.accounts[C].pending_deliveries = [order]
         while not env.accounts[C].warehouse.get(SKU):
             self.advance()
         self.assertEqual(self.briefing(B)["head_office_moves"], [])
         buyer = self.briefing(HEAD_OFFICE)["divisions"][C]
         self.assertAlmostEqual(buyer["stock_at_cost"], paid, 2)
+        self.assertEqual(buyer["on_order_at_cost"], 0)
         self.advance(36 - env.day_count)
         self.debit(env.accounts[A], 30000)
         env._freeze_account(env.accounts[D])
