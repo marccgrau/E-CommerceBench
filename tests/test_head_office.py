@@ -190,7 +190,7 @@ class HeadOfficeTests(OrderGateCase):
             **dict(store_slots=1, open_stores=[], negative_days=0),
         )
         self.assertEqual(
-            {k: first[k] for k in list(first)[5:]},
+            {k: first[k] for k in list(first)[6:]},
             dict(divisions=dict.fromkeys(M_FORM_IDS, fresh)),
         )
         self.assertEqual(first["news"], self.briefing(A)["news"])

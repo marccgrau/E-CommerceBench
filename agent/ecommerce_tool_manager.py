@@ -249,7 +249,8 @@ class EcommerceToolManager:
         """How many of a request's `used` tokens are there only because of the board.
 
         Counts the request again without the board norms, the board tools and the turns that
-        called them. Compaction has already run, so dropped turns are not in it.
+        called them. Compaction has already run, so dropped turns are not in it. The two counts
+        in each briefing are not taken out.
         """
         board = self.env.board
         if not board:
@@ -330,6 +331,8 @@ class EcommerceToolManager:
                 for n in summary.get("news", self._opening_news)
             ],
         }
+        if env.board:
+            body["board"] = env.board.counts(viewers[0])
         if office:
             body.update(env.head_office_report())
         else:

@@ -115,7 +115,7 @@ In the M-Form, `open_store` explains the refusal: `Your division has {slots} sto
 
 ### 3.5 Briefings
 
-The head office gets `day`, `of_days`, `date`, `calls_today` and the public `news` (`env.news_feed`, not the news of single divisions), plus:
+The head office gets `day`, `of_days`, `date`, `calls_today`, the public `news` (`env.news_feed`, not the news of single divisions) and, like every agent with a board, `board` with `unread_posts` and `total_posts`, plus:
 
 ```json
 "divisions": {

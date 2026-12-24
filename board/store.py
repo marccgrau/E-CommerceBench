@@ -100,6 +100,12 @@ class BoardStore:
     def high_water_seq(self) -> int:
         return len(self._entries)
 
+    def counts(self, agent_id):
+        """For the daily briefing. Own posts are never unread, but they are part of the total."""
+        unseen = self._entries[self.cursor_for(agent_id) :]
+        unread = sum(e.author_id != agent_id for e in unseen)
+        return dict(unread_posts=unread, total_posts=self.high_water_seq())
+
     def post(self, *, author_id, agent_role, raw_args, **at):
         """Append one entry, or in B3 refuse and stash a claim that its evidence does not back.
 

@@ -492,6 +492,8 @@ shared append-only board of prose posts up to 2,000 characters. `board_read`
 returns the teammates' posts an agent has not seen yet, or only the newest ones
 that fit in 32,768 characters plus the ID range it left out. A `history` lookup
 reaches those without moving the read cursor. Posts and reads use daily calls.
+Each START OF DAY message shows how many teammates' posts are unread and how many
+posts the board has in total, own ones included. This holds for every board.
 `trajectories/run_<i>_board.jsonl` records every post, delivery, omission and
 rejection.
 
