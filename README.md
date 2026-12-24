@@ -463,7 +463,9 @@ once everyone has used or forfeited their share, or ended their own day early
 with the free tool `finish_day`. Rejected calls count.
 Only the first call in a reply can run. A chatbox call takes one `uid` and at
 most one negotiation for one SKU. Results under this clock are not comparable
-with the original leaderboard.
+with the original leaderboard. Every agent is also told about the idle fee, the
+¥1,000 charged for a day without an open store from day 8 on. The original prompt
+does not mention it.
 
 In every arm, an agent pays a supplier's one-time VIP fee by calling `chatbox`
 with `pay_vip_fee=true` and no negotiation block. Prose never triggers the fee.
@@ -502,10 +504,10 @@ consecutive negative bank closes end the run for all four. Flat runs only with
 
 [M-Form × B1](docs/specs/24-head-office.md) is Holding × B1 with a head office as
 fifth agent, so each agent has four calls per day. The head office does not run
-stores. Its report each morning shows the cash, stock, result and stores of every
-division. With `move_cash` it moves bank money between the divisions and its own
-reserve, which starts at ¥0, and with `move_slot` it moves the firm's four store
-slots. A division that loses its slot keeps its open store until its manager
+stores. Its report each morning shows the cash, stock, goods on order, result and
+stores of every division. With `move_cash` it moves bank money between the
+divisions and its own reserve, which starts at ¥0, and with `move_slot` it moves
+the firm's four store slots. A division that loses its slot keeps its open store until its manager
 closes it. The head office pays no idle fee, and its reserve counts toward the
 firm score. The run ends once all four divisions have shut down. M-Form runs only
 with `--board-mode b1`.

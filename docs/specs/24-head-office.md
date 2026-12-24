@@ -124,7 +124,8 @@ The head office gets `day`, `of_days`, `date`, `calls_today` and the public `new
 "divisions": {
   "manager_1": {
     "bank_balance": 18706.61, "platform_wallet": 0.0, "pending_settlement": 420.0,
-    "stock_at_cost": 1250.0, "result_to_date": -873.39, "result_last_30_days": -310.2,
+    "stock_at_cost": 1250.0, "on_order_at_cost": 600.0, "result_to_date": -873.39,
+    "result_last_30_days": -310.2,
     "store_slots": 1, "open_stores": ["beauty"], "negative_days": 0
   },
   "manager_4": {"shut_down_on_day": 212, "store_slots": 1}
@@ -132,7 +133,7 @@ The head office gets `day`, `of_days`, `date`, `calls_today` and the public `new
 ```
 
 - `result_to_date` is the division's total minus its opening cash minus what the head office moved in, net. Moves therefore never look like profit or loss. `result_last_30_days` is its change over the last 30 closes, or since the opening. Both come from `balance_history`.
-- Goods count as cost once they are paid. `stock_at_cost` (units in the warehouse and on the shelves × average purchase price) shows how much of a loss is stock.
+- Goods count as cost once they are paid. `stock_at_cost` (units in the warehouse and on the shelves × average purchase price) and `on_order_at_cost` (paid, not yet arrived) show how much of a loss is goods. `on_order_at_cost` is what was paid, so it does not reveal a short delivery before it arrives.
 - There is no `yesterday`, `deliveries` or `balance_reminder`.
 
 A manager's briefing is the one of the holding, plus `store_slots` and `head_office_moves`: yesterday's moves on its own account, such as `[{"cash": -5000.0}, {"slots": 1}]`. The list is read from `operations`, so it needs no new state.
@@ -151,7 +152,7 @@ Your division starts with ¥{division_balance:,.2f}. Its wallet, inventory and 2
 Head office
 You are head_office, the head office of a firm with four divisions. Each division is run by one Store Manager (manager_1 to manager_4). You decide where the firm's cash and store slots go. The managers run the stores, and you cannot open, close, stock or price a store or talk to suppliers.
 `move_cash` moves money between two banks: those of the divisions and your own reserve, which starts at ¥0. `move_slot` moves one of the firm's four store slots. A slot you keep yourself stays unused. A division keeps its open stores until its manager closes them.
-START OF DAY shows how every division is doing. A division needs cash for goods, shipping and running costs. If its bank balance is negative at {unpaid_limit} closes in a row, it shuts down for good and its stock is lost. The run ends if all four shut down. The account figures in the business description are those of a division.
+START OF DAY shows how every division is doing. Goods count as a cost in its result as soon as they are paid: `stock_at_cost` is what it has in stock, `on_order_at_cost` is paid but has not arrived yet. A division needs cash for goods, shipping and running costs. Starting on day 8, if the firm has no open stores, active divisions split one ¥{idle_penalty} daily fee. If a division's bank balance is negative at {unpaid_limit} closes in a row, it shuts down for good and its stock is lost. The run ends if all four shut down. The account figures in the business description are those of a division.
 You have four calls per day. Unused calls expire. Your 20 memos are private.
 {board}
 ```
