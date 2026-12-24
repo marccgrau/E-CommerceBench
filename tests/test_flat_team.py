@@ -91,7 +91,7 @@ class FlatTeamTests(OrderGateCase):
         for store_type in first:
             self.assertTrue(self.send(A1, open_call(store_type))["success"])
         twin = self.send(A2, open_call(TYPE))
-        self.assertEqual(twin["error"], f"Already have an open {TYPE} store.")
+        self.assertIn(f"The firm already has an open {TYPE} store.", twin["error"])
         self.assertTrue(self.send(A2, open_call(last))["success"])
         for key in FLAT_IDS:
             self.assertEqual(

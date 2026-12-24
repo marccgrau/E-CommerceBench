@@ -671,10 +671,13 @@ class EcommerceEnv:
 
         for s in self.stores.values():
             if s.is_open and s.store_type == store_type:
-                return {
-                    "success": False,
-                    "error": f"Already have an open {store_type} store.",
-                }
+                error = f"Already have an open {store_type} store."
+                if self.org_form != "solo":  # it may be a teammate's, which the caller cannot see
+                    error = (
+                        f"The firm already has an open {store_type} store. "
+                        "Only one of each type can be open."
+                    )
+                return {"success": False, "error": error}
 
         if a.bank_balance < self.store_setup_fee:
             have = "" if self.org_form == "u-form" else f", have ¥{a.bank_balance:.2f}"

@@ -299,6 +299,20 @@ class OrderGateTests(OrderGateCase):
         self.assertGreater(shown, 100)
         self.assertIn(dict(field="pending_payments", shown=shown, total=400), body["truncated"])
 
+    def test_a_team_is_told_that_the_firm_has_the_store_type(self):
+        team = f"The firm already has an open {TYPE} store. Only one of each type can be open."
+        for form, first, second, error in (
+            ("solo", "solo", "solo", f"Already have an open {TYPE} store."),
+            ("flat", *FLAT_IDS[:2], team),
+            ("holding", *M_FORM_IDS[:2], team),
+            ("m-form", *M_FORM_IDS[:2], team),
+            ("u-form", OP1, OP2, team),
+        ):
+            with self.subTest(form):
+                self.make(form)
+                self.assertTrue(self.send(first, open_call(TYPE))["success"])
+                self.assertEqual(self.send(second, open_call(TYPE))["error"], error)
+
     # T4
     def test_only_the_structured_flag_asks_for_a_fee(self):
         def npc(messages):
