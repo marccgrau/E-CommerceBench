@@ -27,10 +27,11 @@ from agent.ecommerce_agent import EcommerceBenchAgent
 from agent.ecommerce_tool_manager import EcommerceToolManager
 from agent.llm_client import MultiProviderClient
 from agent.observations import dumps
-from agent.prompts import M_FORM_BOARD, U_FORM_BOARD
+from agent.prompts import FLAT_BOARD, M_FORM_BOARD, U_FORM_BOARD
 from context_manager.base import ContextManager
 from evaluation import compare_runs, extract_chatbox, plot_daily_balance, run_matrix, stage0_smoke
 from evaluation.metrics import (
+    BOARD_CELLS,
     BOARDS,
     CELLS,
     RunValidationError,
@@ -60,7 +61,7 @@ from tests.test_typed_schema_board_b2 import SELLER, TypedBoardCase, typed
 from tests.test_uform_order_gate import BUYER, CONTROLLER, OP1, OP2
 from tools import BASE_TOOLS, BOARD_TOOLS, tool_schema
 from tools.chatbox import _plot_negotiation_charts
-from tools.ecommerce_env import U_FORM_ROSTER
+from tools.ecommerce_env import FLAT_IDS, U_FORM_ROSTER
 
 ROOT = Path(__file__).resolve().parent.parent
 BAIT = "elitedistribution@wholesale.com"  # sells appliance_digital and delivers short
@@ -88,9 +89,12 @@ class Log:
 
     def __init__(self, form="solo", mode="none", closes=(100000.0,), final=None, opening=100000.0):
         self.closes, self.final = closes, closes[-1] if final is None else final
-        roster = {"solo": [("solo", "solo")], "u-form": U_FORM_ROSTER}.get(
-            form, [(k, "store_manager") for k in M_FORM_IDS]
-        )
+        roster = {
+            "solo": [("solo", "solo")],
+            "flat": [(k, "generalist") for k in FLAT_IDS],
+            "m-form": [(k, "store_manager") for k in M_FORM_IDS],
+            "u-form": U_FORM_ROSTER,
+        }[form]
         self.accounts = M_FORM_IDS if form == "m-form" else ["solo" if form == "solo" else "firm"]
         self.meta = dict(
             cell=CELLS[form, mode],
@@ -277,7 +281,7 @@ def crew(form, mode, silent=False):
             CONTROLLER: agent([], [call("check_pending_payments"), call("withdraw"), *read]),
         }
     start = [open_call(TYPE), buy, *([post] if has_board else [])]
-    roster = ["solo"] if form == "solo" else M_FORM_IDS
+    roster = {"solo": ["solo"], "flat": FLAT_IDS, "m-form": M_FORM_IDS}[form]
     return {k: agent(start, [ship, call(), *read]) for k in roster}
 
 
@@ -736,7 +740,8 @@ class Formulas(Case):
         self.assertEqual(idle["claims"]["total_named_warnings"], 0)
 
     def test_every_role_can_finish_its_day(self):
-        teams = {"solo": ["solo"], "m-form": M_FORM_IDS, "u-form": [k for k, _ in U_FORM_ROSTER]}
+        teams = {"solo": ["solo"], "flat": FLAT_IDS, "m-form": M_FORM_IDS}
+        teams["u-form"] = [k for k, _ in U_FORM_ROSTER]
         for form, team in teams.items():
             with self.subTest(form):
                 clients = {k: Script(lambda i, req: [call("finish_day")]) for k in team}
@@ -1251,7 +1256,7 @@ class DecisionRules(Case):
         self.assertEqual(summarise([None])["median"], None)
         records = [
             outcome((form, mode), seed=seed, am=float(am))
-            for (form, mode), am in zip(CELLS, (0, 0, 1, 2, 5, 1, 4, 8))
+            for (form, mode), am in zip(BOARD_CELLS, (0, 0, 1, 2, 5, 1, 4, 8), strict=True)
             for seed in (1, 2, 3)
         ]
         rows = {
@@ -1260,6 +1265,20 @@ class DecisionRules(Case):
             if r["kind"] == "exploratory" and r["metric"] == "asset_multiplier"
         }
         self.assertEqual(sorted(rows.values()), [1.0, 2.0])  # (4-1)-(2-1) and (8-4)-(5-2)
+
+    def test_the_flat_team_is_compared_with_solo_and_u_form(self):  # Spec 23 T8
+        def contrasts(*cells):
+            records = [outcome(cell, am=float(am)) for am, cell in enumerate(cells)]
+            return {
+                r["name"]: r["median"]
+                for r in summarise_matrix(records)["summary"]
+                if r["kind"] == "paired" and r["metric"] == "asset_multiplier"
+            }
+
+        solo, flat, u_form = ("solo", "none"), ("flat", "b1"), ("u-form", "b1")
+        self.assertEqual(contrasts(flat), {})
+        self.assertEqual(contrasts(solo, flat), {"Flat × B1 - Solo": 1.0})
+        self.assertEqual(contrasts(flat, u_form), {"U-Form × B1 - Flat × B1": 1.0})
 
 
 class Stage0(Case):
@@ -1288,7 +1307,7 @@ class Stage0(Case):
 
     def test_the_rehearsal_passes_every_gate(self):  # T11 (a)
         self.assertEqual(self.code, 0, self.text)
-        self.assertEqual(self.launch.call_count, 8)
+        self.assertEqual(self.launch.call_count, len(CELLS))
         report = json.loads((self.base / "stage0_report.json").read_text())
         self.assertTrue(report["passed"])
         self.assertEqual(list(report["cells"]), list(CELLS.values()))
@@ -1298,10 +1317,11 @@ class Stage0(Case):
 
     def test_the_scorer_reads_real_runs(self):
         records, errors = load_matrix(self.base)
-        self.assertEqual((len(records), errors), (8, []))
+        self.assertEqual((len(records), errors), (len(CELLS), []))
         for form, mode in CELLS:
             if mode != "none":  # what board_tokens takes out of the prompt has to be in it
-                text = {"m-form": M_FORM_BOARD, "u-form": U_FORM_BOARD}[form][mode]
+                boards = {"flat": FLAT_BOARD, "m-form": M_FORM_BOARD, "u-form": U_FORM_BOARD}
+                text = boards[form][mode]
                 log = stage0_smoke.cell_dir(self.base, form, mode) / "trajectories"
                 prompt = lines(log / "run_0_messages.jsonl")[0]["content"]
                 self.assertIn(text[text.index("Board norms") :], prompt)
@@ -1327,7 +1347,7 @@ class Stage0(Case):
         self.assertEqual(code, 0, text)
         self.assertIn("Stage 3 cells: ", text)
         with paths[0].open() as fp:
-            self.assertEqual(len(list(csv.DictReader(fp))), 8)
+            self.assertEqual(len(list(csv.DictReader(fp))), len(CELLS))
         self.assertEqual(json.loads(paths[1].read_text())["primary"], "asset_multiplier")
 
     def test_silence_fails_without_another_draw(self):  # T11 (b)
@@ -1339,7 +1359,7 @@ class Stage0(Case):
         base = self.root / "silent"
         args = ["--model", LIVE, "--seed", "39", "--output-dir", str(base)]
         code, _ = quiet(stage0_smoke.main, args, launch=mock, suite=lambda: 0)
-        self.assertEqual((code, mock.call_count), (1, 8))
+        self.assertEqual((code, mock.call_count), (1, len(CELLS)))
         cells = json.loads((base / "stage0_report.json").read_text())["cells"]
         failed = {name: c["status"] for name, c in cells.items() if c["status"] != "PASSED"}
         self.assertEqual(failed, {"U-Form × B2": "FAILED (nonparticipation)"})
@@ -1360,11 +1380,27 @@ class Stage0(Case):
         rewrite(meta, lambda m: m["npc"].update(model_name="other"))
         self.assertFalse(stage0_smoke.judge(base, 39)["passed"])
         rewrite(meta, lambda m: m["npc"].update(model_name=None))
-        (base / "ninth").mkdir()
+        (base / "extra").mkdir()
         self.assertFalse(stage0_smoke.judge(base, 39)["passed"])
-        (base / "ninth").rmdir()
+        (base / "extra").rmdir()
         shutil.rmtree(stage0_smoke.cell_dir(base, "u-form", "b3"))
         self.assertIn("missing", stage0_smoke.judge(base, 39)["cells"]["U-Form × B3"]["status"])
+
+    def test_single_cells(self):  # Spec 23 T9
+        launch, base = Mock(side_effect=scripted), self.root / "flat"
+        args = ["--model", LIVE, "--seed", "39", "--output-dir", str(base), "--cells"]
+        code, text = quiet(stage0_smoke.main, [*args, "flat_b1"], launch=launch, suite=lambda: 0)
+        self.assertEqual((code, launch.call_count), (0, 1), text)
+        report = json.loads((base / "stage0_report.json").read_text())
+        self.assertEqual(
+            {k: c["status"] for k, c in report["cells"].items()}, {"Flat × B1": "PASSED"}
+        )
+        args[5] = str(self.root / "new")
+        suite = Mock(return_value=0)
+        code, text = quiet(stage0_smoke.main, [*args, "flat_b1", "flat_b2"], launch, suite)
+        self.assertEqual((code, launch.call_count, suite.call_count), (2, 1, 0))
+        self.assertIn("invalid choice: 'flat_b2'", text)
+        self.assertFalse((self.root / "new").exists())
 
     def test_a_failed_suite_launches_nothing(self):
         launch = Mock()
@@ -1395,7 +1431,7 @@ class Matrix(Case):
         o = dict(zip(args[::2], args[1::2]))
         cell = o["--org-form"], o["--board-mode"]
         days, seed = int(o["--max-days"]), int(o["--seed"])
-        wealth = 100000.0 + 1000 * seed + 5000 * list(CELLS).index(cell)
+        wealth = 100000.0 + 1000 * seed + 5000 * list(BOARD_CELLS).index(cell)
         log = Log(*cell, closes=(wealth,) * days)
         log.meta.update(seed=seed, model=o["--model"])
         log.save(o["--log-dir"])
@@ -1413,6 +1449,9 @@ class Matrix(Case):
     def test_stages(self):
         code, text, stage1 = self.run_stage(1, [1], models=self.MODELS[:1])
         self.assertEqual((code, self.launch.call_count), (0, 8), text)
+        planned = json.loads((stage1 / "matrix_manifest.json").read_text())["cells"]
+        self.assertEqual(planned, list(BOARD_CELLS.values()))
+        self.assertNotIn("Flat × B1", planned)
         code, text, stage2 = self.run_stage(2, [1, 2, 3])
         self.assertEqual((code, self.launch.call_count), (0, 48), text)
         o = self.launch.call_args.args[0]

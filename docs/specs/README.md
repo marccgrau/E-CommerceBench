@@ -23,7 +23,7 @@ Specs 03 to 08 and 17 were written before `#24`. What they call M-Form is called
 
 ## Execution Gate
 
-Run the full deterministic scripted suite before spending any live API tokens, then run Stage 0 across all 8 live 10-day cells:
+Run the full deterministic scripted suite before spending any live API tokens, then run Stage 0 across all live 10-day cells (`--cells flat_b1` runs only the named ones):
 
 ```bash
 python evaluation/stage0_smoke.py --model gemini-3.5-flash --seed 100 --output-dir log/stage0_smoke

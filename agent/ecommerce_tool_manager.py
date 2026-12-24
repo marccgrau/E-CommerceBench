@@ -21,7 +21,7 @@ from tools.validation import ToolInputError, validate_call
 from . import checkpoint
 from .llm_client import cost_usd, normalise_usage
 from .observations import ObservationRegistry, dumps
-from .prompts import M_FORM_BOARD, U_FORM_BOARD
+from .prompts import FLAT_BOARD, M_FORM_BOARD, U_FORM_BOARD
 
 logger = logging.getLogger(__name__)
 BRIEFING_FIELDS = (
@@ -248,7 +248,8 @@ class EcommerceToolManager:
         board = self.env.board
         if not board:
             return 0
-        text = {"m-form": M_FORM_BOARD, "u-form": U_FORM_BOARD}[self.env.org_form][board.mode]
+        boards = {"flat": FLAT_BOARD, "m-form": M_FORM_BOARD, "u-form": U_FORM_BOARD}
+        text = boards[self.env.org_form][board.mode]
         system, *turns = agent.context.messages
         norms = text[text.index("Board norms") :]
         kept, skip = [dict(system, content=system["content"].replace(norms, ""))], False

@@ -29,6 +29,7 @@ Implementation specification for [Issue #23](https://github.com/marccgrau/E-Comm
 | `agent/prompts.py` | `FLAT_PROMPT`, `FLAT_ROLE`, `FLAT_BOARD` (Section 3.2) |
 | `agent/ecommerce_agent.py:32, 104–140, 251–256` | Roster, prompt and the board check. The boolean `m_form` no longer covers all forms |
 | `agent/ecommerce_tool_manager.py:251` | `"flat": FLAT_BOARD` in `board_tokens` |
+| `run.py:127` | The help text of `--board-mode` |
 | `evaluation/metrics.py:25, 631, 713` | The new cell, `BOARD_CELLS` and one contrast (Section 3.3) |
 | `evaluation/run_matrix.py:62, 66, 93` | `BOARD_CELLS` instead of `CELLS` |
 | `evaluation/stage0_smoke.py` | `--cells`, and the new test module in `SUITE` (Section 3.3) |

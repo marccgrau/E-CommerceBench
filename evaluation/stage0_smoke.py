@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Stage 0: the offline suite, then all eight cells for ten days with a live model.
+"""Stage 0: the offline suite, then every cell for ten days with a live model.
 
 Usage:
     python evaluation/stage0_smoke.py --model gemini-3.5-flash --seed 100 \\
         --output-dir log/stage0_$(date +%Y%m%d_%H%M%S)
+    python evaluation/stage0_smoke.py --model gemini-3.5-flash --seed 100 --cells flat_b1 \\
+        --output-dir log/flat
     python evaluation/stage0_smoke.py --scripted-only
 
 A failed suite stops everything before a token is spent. Each cell runs once. A cell whose
@@ -35,6 +37,7 @@ SUITE = [
     for name in (
         "multi_agent_env",
         "checkpoint",
+        "flat_team",
         "mform_isolated_budgets",
         "open_prose_board_b1",
         "uform_order_gate",
@@ -69,10 +72,10 @@ def launch(args):
     return subprocess.run([sys.executable, "-B", str(ROOT / "run.py"), *args], cwd=ROOT).returncode
 
 
-def judge(output_dir, seed):
-    """Hold eight finished cells against every Stage 0 gate. Launches nothing."""
+def judge(output_dir, seed, wanted=CELLS):
+    """Hold the finished cells against every Stage 0 gate. Launches nothing."""
     cells, settings = {}, set()
-    for (form, mode), name in CELLS.items():
+    for (form, mode), name in wanted.items():
         session, problems, peers = cell_dir(output_dir, form, mode), [], None
         try:
             run = load_and_validate_run(session)
@@ -93,7 +96,7 @@ def judge(output_dir, seed):
             peer_deliveries=peers,
         )
     problems = []
-    expected = {cell_dir(output_dir, *cell) for cell in CELLS}
+    expected = {cell_dir(output_dir, *cell) for cell in wanted}
     if strange := {d for d in Path(output_dir).resolve().iterdir() if d.is_dir()} - expected:
         problems.append(f"unexpected directories: {sorted(map(str, strange))}")
     if len(settings) > 1:
@@ -107,6 +110,10 @@ def main(argv=None, launch=launch, suite=run_suite):
     parser.add_argument("--model", help="Model key from models_config.json")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--output-dir", type=Path, help="A directory that does not exist yet")
+    names = {f"{form}_{mode}": (form, mode) for form, mode in CELLS}
+    parser.add_argument(
+        "--cells", nargs="+", choices=names, default=names, help="Only these cells (default: all)"
+    )
     parser.add_argument("--scripted-only", action="store_true", help="Stop after the offline suite")
     args = parser.parse_args(argv)
     if not args.scripted_only:
@@ -121,14 +128,15 @@ def main(argv=None, launch=launch, suite=run_suite):
     if args.scripted_only:
         return 0
 
-    print(f"Phase 2: {len(CELLS)} live cells of {DAYS} days", flush=True)
+    cells = {cell: CELLS[cell] for name, cell in names.items() if name in args.cells}
+    print(f"Phase 2: {len(cells)} live cells of {DAYS} days", flush=True)
     args.output_dir.mkdir(parents=True)
     codes = {}
-    for form, mode in CELLS:
+    for form, mode in cells:
         session = cell_dir(args.output_dir, form, mode)
         run = cell_args(form, mode, model=args.model, seed=args.seed, days=DAYS, session=session)
         codes[CELLS[form, mode]] = launch(run)
-    report = judge(args.output_dir, args.seed)
+    report = judge(args.output_dir, args.seed, cells)
     for name, code in codes.items():
         cell = report["cells"][name]
         cell["exit_code"] = code

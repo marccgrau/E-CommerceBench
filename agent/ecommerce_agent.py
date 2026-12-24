@@ -10,7 +10,7 @@ from pathlib import Path
 from board import BOARD_MODES
 from context_manager.base import CLEAR_AT_LEAST, ContextManager, load_token_counter
 from tools import BASE_TOOLS, BOARD_TOOLS, TOOL_REGISTRY, UFORM_PAYMENT_TOOLS, tool_schema
-from tools.ecommerce_env import M_FORM_IDS, U_FORM_ROLE_TOOLS, U_FORM_ROSTER
+from tools.ecommerce_env import FLAT_IDS, M_FORM_IDS, U_FORM_ROLE_TOOLS, U_FORM_ROSTER
 
 from . import checkpoint, providers
 from .coordinator import DAILY_ACTION_CAP, AgentInstance, run_episode
@@ -18,6 +18,9 @@ from .ecommerce_tool_manager import EcommerceToolManager
 from .llm_client import MultiProviderClient
 from .prompts import (
     CONTEXT_WINDOW_PROMPT,
+    FLAT_BOARD,
+    FLAT_PROMPT,
+    FLAT_ROLE,
     M_FORM_BOARD,
     M_FORM_PROMPT,
     M_FORM_ROLE,
@@ -29,7 +32,7 @@ from .prompts import (
     USER_PROMPT,
 )
 
-ORG_FORMS = ("solo", "m-form", "u-form")
+ORG_FORMS = ("solo", "flat", "m-form", "u-form")
 
 
 def load_models_config():
@@ -104,15 +107,21 @@ class EcommerceBenchAgent:
     def _agents(self, job, clients, count_tokens):
         info = job["agent_info"]
         cap = info["max_token_capacity"]
-        m_form, label = info["org_form"] == "m-form", info["org_form"].title()
-        board_mode = info["board_mode"]
+        org_form, board_mode = info["org_form"], info["board_mode"]
+        label = org_form.title()
         available = BASE_TOOLS if board_mode == "none" else BASE_TOOLS | BOARD_TOOLS
         opening = info["initial_balance"]
+        prompt = USER_PROMPT
         team = []  # (agent_id, role, tools) where the org form fixes them
-        if m_form:
+        if org_form == "flat":
+            prompt = FLAT_PROMPT
+            team = [(aid, "generalist", available) for aid in FLAT_IDS]
+        elif org_form == "m-form":
+            prompt = M_FORM_PROMPT
             opening /= len(M_FORM_IDS)
             team = [(aid, "store_manager", available) for aid in M_FORM_IDS]
-        elif info["org_form"] == "u-form":
+        elif org_form == "u-form":
+            prompt = U_FORM_PROMPT
             available |= UFORM_PAYMENT_TOOLS
             team = [(aid, role, U_FORM_ROLE_TOOLS[role]) for aid, role in U_FORM_ROSTER]
         if team:
@@ -135,7 +144,6 @@ class EcommerceBenchAgent:
                 raise ValueError(f"{label} requires its four agents in canonical order")
         messages = job.get("messages")
         if messages is None:
-            prompt = (M_FORM_PROMPT if m_form else U_FORM_PROMPT) if team else USER_PROMPT
             business = prompt.replace("{max_days}", str(info["max_day"])).replace(
                 "{initial_balance}", f"{opening:,.2f}" if team else str(opening)
             )
@@ -167,7 +175,14 @@ class EcommerceBenchAgent:
             if team:
                 if (role, allowed) != team[i][1:]:
                     raise ValueError(f"{label} requires each canonical role with its full tool set")
-                if m_form:
+                if org_form == "flat":
+                    mandatory = FLAT_ROLE.format(
+                        agent_id=aid,
+                        opening=opening,
+                        board=FLAT_BOARD[board_mode],
+                        unpaid_limit=info["unpaid_limit"],
+                    )
+                elif org_form == "m-form":
                     mandatory = M_FORM_ROLE.format(
                         agent_id=aid,
                         division_balance=opening,
@@ -252,6 +267,8 @@ class EcommerceBenchAgent:
             raise ValueError(f"Expected an org_form in {ORG_FORMS}, a board_mode in {BOARD_MODES}")
         if info["org_form"] == "solo" and info["board_mode"] != "none":
             raise ValueError("Solo runs require board_mode='none'.")
+        if info["org_form"] == "flat" and info["board_mode"] != "b1":
+            raise ValueError("Flat requires board_mode='b1'.")
         if info["org_form"] == "u-form" and info["board_mode"] == "none":
             raise ValueError("U-Form requires a board mode (b1, b2, or b3).")
         opening = info["initial_balance"]

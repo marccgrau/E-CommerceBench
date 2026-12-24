@@ -447,6 +447,7 @@ cheap model you have a key for.
 python run.py --model gemini-3.5-flash --max-days 2 --seed 7          # smoke test
 python run.py --model gemini-3.5-flash                               # full 365-day episode
 python run.py --model gemini-3.5-flash --runs 5                      # 5 parallel episodes
+python run.py --model claude-opus-4-8 --org-form flat --board-mode b1 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form m-form --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form m-form --board-mode b1 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form u-form --board-mode b1 --seed 7 --max-days 10
@@ -488,6 +489,13 @@ reaches those without moving the read cursor. Posts and reads use daily calls.
 `trajectories/run_<i>_board.jsonl` records every post, delivery, omission and
 rejection.
 
+[Flat × B1](docs/specs/23-flat-team.md) has four equal agents without roles or a
+boss. They share one bank account, one warehouse and up to four stores, and any
+agent can run or close any store. Quotes and memos stay personal, so an agent can
+accept only what it negotiated itself. Payments are immediate, as in Solo. Ten
+consecutive negative bank closes end the run for all four. Flat runs only with
+`--board-mode b1`.
+
 [U-Form × B1](docs/specs/05-uform-order-gate.md) splits one firm by function: two
 Store Operators with up to two stores each, a Procurement Buyer, and a Treasury &
 Risk Controller. They share one bank account and warehouse, and each role gets
@@ -498,7 +506,7 @@ failed check puts the negotiation back at the agreed price. Products from an
 unpaid VIP supplier wait for that supplier's fee. The analysis file lists every
 proposal and its outcome in `payment_proposals`.
 
-`--board-mode b2` gives either team a [typed board](docs/specs/06-typed-schema-board-b2.md)
+`--board-mode b2` gives M-Form or U-Form a [typed board](docs/specs/06-typed-schema-board-b2.md)
 instead of a prose one. A post is one of five records: `fact`, `fail` (an order
 that arrived short), `restock_request` (Store Operators only), `order_proposal`
 or `decision`. Prose, unknown fields and out-of-range values are refused.
@@ -516,20 +524,23 @@ memo replaces the previous draft, or the oldest note if all 20 memos are in use.
 Malformed posts are refused as in B2 and not saved.
 
 [Stage 0](docs/specs/08-eval-and-stage0-smoke.md) checks a model before longer runs.
-It runs the offline tests, then one 10-day run of each of the eight cells with
-live calls. It passes only if every run finishes cleanly and, in all six board
+It runs the offline tests, then one 10-day run of each of the nine cells with
+live calls. It passes only if every run finishes cleanly and, in all seven board
 cells, an agent read a teammate's post. `stage0_report.json` lists the result per
-cell. `--scripted-only` stops after the tests and costs nothing.
+cell. `--cells flat_b1` runs and judges only the named cells, written
+`<org-form>_<board-mode>`. `--scripted-only` stops after the tests and costs
+nothing.
 
 ```bash
 python evaluation/stage0_smoke.py --model gemini-3.5-flash --seed 100 --output-dir log/stage0
+python evaluation/stage0_smoke.py --model gemini-3.5-flash --seed 100 --cells flat_b1 --output-dir log/flat
 ```
 
-`run_matrix.py` launches the paired experiment, one run after the other. Stage 1
-is one seed of all eight cells over 90 days, Stage 2 three seeds, and Stage 3
-three fresh seeds over 365 days of the five cells that Stage 2 selects. Each
-stage writes a manifest of its settings and seeds, and a summary as JSON and CSV.
-Every `--output-dir` has to be new.
+`run_matrix.py` launches the paired board experiment, one run after the other.
+Stage 1 is one seed of its eight cells (all but Flat) over 90 days, Stage 2 three
+seeds, and Stage 3 three fresh seeds over 365 days of the five cells that Stage 2
+selects. Each stage writes a manifest of its settings and seeds, and a summary as
+JSON and CSV. Every `--output-dir` has to be new.
 
 ```bash
 python evaluation/run_matrix.py --stage 1 --models M1 M2 --seeds 1 --output-dir log/stage1
@@ -562,7 +573,7 @@ for each session. Balance files distinguish daily `close` from `post_freeze` and
 in metadata because insolvency can occur on the last day.
 
 Run the offline tests with
-`python -m unittest tests.test_checkpoint tests.test_eval_and_stage0 tests.test_write_gated_board_b3 tests.test_typed_schema_board_b2 tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
+`python -m unittest tests.test_flat_team tests.test_checkpoint tests.test_eval_and_stage0 tests.test_write_gated_board_b3 tests.test_typed_schema_board_b2 tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
 
 Analysis of a finished run:
 

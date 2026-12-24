@@ -11,11 +11,12 @@ from agent.ecommerce_agent import EcommerceBenchAgent
 from agent.ecommerce_tool_manager import EcommerceToolManager
 from tests.test_mform_isolated_budgets import M_FORM_IDS
 from tests.test_multi_agent_env import OPEN, SKU, Script, call, chat, count, supplier
-from tools.ecommerce_env import U_FORM_ROSTER
+from tools.ecommerce_env import FLAT_IDS, U_FORM_ROSTER
 
 DAYS = 8
 ROSTERS = {
     ("solo", "none"): ["solo"],
+    ("flat", "b1"): FLAT_IDS,
     ("m-form", "b1"): M_FORM_IDS,
     ("u-form", "b3"): [key for key, _ in U_FORM_ROSTER],
 }
