@@ -114,7 +114,7 @@ class EcommerceToolManager:
             self._balance_csv = csv.writer(create("balance", "daily_balance.csv"))
             self._balance_csv.writerow(header)
             self._division_csv = None
-            if self.env.org_form == "m-form":
+            if self.env.org_form == "holding":
                 self._division_csv = csv.writer(create("balance", "division_balances.csv"))
                 self._division_csv.writerow(
                     header + ["account_id", "consecutive_negative_days", "frozen"]
@@ -248,7 +248,7 @@ class EcommerceToolManager:
         board = self.env.board
         if not board:
             return 0
-        boards = {"flat": FLAT_BOARD, "m-form": M_FORM_BOARD, "u-form": U_FORM_BOARD}
+        boards = {"flat": FLAT_BOARD, "holding": M_FORM_BOARD, "u-form": U_FORM_BOARD}
         text = boards[self.env.org_form][board.mode]
         system, *turns = agent.context.messages
         norms = text[text.index("Board norms") :]
@@ -299,7 +299,7 @@ class EcommerceToolManager:
     def briefing(self, viewers, calls_today) -> str:
         """Project only the preceding close visible to these viewers."""
         env, summary = self.env, self._summary or {}
-        private = env.org_form == "m-form"
+        private = env.org_form == "holding"
         if env.org_form != "solo" and len(viewers) != 1:
             raise ValueError("A team briefing requires one viewer")
         # In U-Form a briefing tells each role only what its own tools could show.
@@ -554,7 +554,7 @@ class EcommerceToolManager:
             termination_detail=job.get("termination_detail"),
             surviving_divisions=(
                 sum(not a["insolvent_at_close"] for a in accounts.values())
-                if env.org_form == "m-form"
+                if env.org_form == "holding"
                 else None
             ),
             final_total_assets=final,

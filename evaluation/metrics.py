@@ -25,10 +25,10 @@ BOARDS = ("b1", "b2", "b3")
 CELLS = {  # (org_form, board_mode) -> the cell name in the metadata
     ("solo", "none"): "Solo",
     ("flat", "b1"): "Flat × B1",
-    ("m-form", "none"): "M-Form × No-Board",
+    ("holding", "none"): "Holding × No-Board",
     **{
         (form, mode): f"{form.title()} × {mode.upper()}"
-        for form in ("m-form", "u-form")
+        for form in ("holding", "u-form")
         for mode in BOARDS
     },
 }
@@ -124,9 +124,12 @@ def load_and_validate_run(session, index=0):
             board=None,
             **{name: _parse(session / path.format(prefix)) for name, path in FILES.items()},
         )
+        if run.meta["org_form"] == "m-form":
+            # Written before the head office existed. What was called M-Form then is a holding.
+            run.meta.update(org_form="holding", cell=run.meta["cell"].replace("M-Form", "Holding"))
         run.balance.sort(key=lambda r: (r["day"], PHASES.index(r["phase"])))
         run.results = list(tool_results(run.messages))
-        if run.meta["org_form"] == "m-form":
+        if run.meta["org_form"] == "holding":
             run.divisions = _parse(session / f"balance/{prefix}_division_balances.csv")
         board = session / f"trajectories/{prefix}_board.jsonl"
         if run.meta["board_mode"] != "none" or board.exists():
@@ -365,13 +368,13 @@ def peer_deliveries(run):
 
 
 def _reuse(run):
-    """M-Form only: suppliers shared by managers, and what became of each reusable warning.
+    """Holding only: suppliers shared by managers, and what became of each reusable warning.
 
     A supplier that delivered short teaches the manager it happened to first something that each
     other manager could still use. That manager has an opportunity if, on a later day and before
     the supplier closed for good, it could sell what the supplier makes or it contacted it.
     """
-    if run.meta["org_form"] != "m-form":
+    if run.meta["org_form"] != "holding":
         return {}
     report, last = run.analysis, run.meta["final_day"]
     ops, first = report["operations"], {}
@@ -629,7 +632,7 @@ MIN_BAD_SPEND_DROP = 5.0  # percentage points
 MAX_WEALTH_LOSS = 0.05
 ROUNDING = 1e-9  # so a threshold met exactly is met
 ADJACENT = {"b1": "b2", "b3": "b2", "b2": "b3"}
-FORMS = ("m-form", "u-form")
+FORMS = ("holding", "u-form")
 BOARD_CELLS = {  # the board experiment: Solo, and both forms with every board
     cell: name for cell, name in CELLS.items() if cell[0] in ("solo", *FORMS)
 }
@@ -714,15 +717,15 @@ def _contrasts():
     def minus(a, b):
         return {CELLS[a]: 1, CELLS[b]: -1}
 
-    steps = [(("m-form", "b1"), ("m-form", "none")), (("u-form", "b1"), ("flat", "b1"))]
+    steps = [(("holding", "b1"), ("holding", "none")), (("u-form", "b1"), ("flat", "b1"))]
     steps += [((f, a), (f, b)) for f in FORMS for a, b in (("b2", "b1"), ("b3", "b2"))]
-    steps += [(("u-form", mode), ("m-form", mode)) for mode in BOARDS]
+    steps += [(("u-form", mode), ("holding", mode)) for mode in BOARDS]
     steps += [(cell, ("solo", "none")) for cell in CELLS if cell[0] != "solo"]
     yield from (("paired", minus(a, b)) for a, b in steps)
     for a, b in (("b2", "b1"), ("b3", "b2")):
         yield (
             "exploratory",
-            minus(("u-form", a), ("u-form", b)) | minus(("m-form", b), ("m-form", a)),
+            minus(("u-form", a), ("u-form", b)) | minus(("holding", b), ("holding", a)),
         )
 
 

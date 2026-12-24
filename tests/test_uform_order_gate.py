@@ -39,7 +39,7 @@ class OrderGateCase(DivisionCase):
         roster = {
             "solo": [("solo", "solo", BASE_TOOLS)],
             "flat": [(k, "generalist", shared) for k in FLAT_IDS],
-            "m-form": [(k, "store_manager", shared) for k in M_FORM_IDS],
+            "holding": [(k, "store_manager", shared) for k in M_FORM_IDS],
             "u-form": [(k, role, U_FORM_ROLE_TOOLS[role]) for k, role in U_FORM_ROSTER],
         }[form]
         self.agents = {
@@ -301,7 +301,7 @@ class OrderGateTests(OrderGateCase):
             self.assertNotIn("intent-classification", messages[0]["content"])
             return "Hello."  # never says vip, premium or membership
 
-        for form, key in (("solo", "solo"), ("m-form", M_FORM_IDS[0]), ("u-form", BUYER)):
+        for form, key in (("solo", "solo"), ("holding", M_FORM_IDS[0]), ("u-form", BUYER)):
             env = self.make(form, npc=npc)
             uid = env.suppliers[VIP]
             block = "```negotiate\n" + json.dumps(OFFER) + "\n```"
@@ -357,7 +357,7 @@ class OrderGateTests(OrderGateCase):
 
     # T5
     def test_fee_replay_and_membership_outlive_the_payer(self):
-        env = self.make("m-form")
+        env = self.make("holding")
         one, two = M_FORM_IDS[:2]
         self.pay_fee(one)
         payer = env.accounts[one]

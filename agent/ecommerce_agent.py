@@ -32,7 +32,7 @@ from .prompts import (
     USER_PROMPT,
 )
 
-ORG_FORMS = ("solo", "flat", "m-form", "u-form")
+ORG_FORMS = ("solo", "flat", "holding", "u-form")
 
 
 def load_models_config():
@@ -116,7 +116,7 @@ class EcommerceBenchAgent:
         if org_form == "flat":
             prompt = FLAT_PROMPT
             team = [(aid, "generalist", available) for aid in FLAT_IDS]
-        elif org_form == "m-form":
+        elif org_form == "holding":
             prompt = M_FORM_PROMPT
             opening /= len(M_FORM_IDS)
             team = [(aid, "store_manager", available) for aid in M_FORM_IDS]
@@ -182,7 +182,7 @@ class EcommerceBenchAgent:
                         board=FLAT_BOARD[board_mode],
                         unpaid_limit=info["unpaid_limit"],
                     )
-                elif org_form == "m-form":
+                elif org_form == "holding":
                     mandatory = M_FORM_ROLE.format(
                         agent_id=aid,
                         division_balance=opening,

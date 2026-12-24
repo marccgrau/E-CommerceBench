@@ -206,12 +206,12 @@ class EcommerceEnv:
         *,
         org_form="solo",
     ):
-        if org_form not in ("solo", "flat", "m-form", "u-form"):
+        if org_form not in ("solo", "flat", "holding", "u-form"):
             raise ValueError("Unsupported org_form")
         if type(initial_balance) not in (int, float) or not 0 < initial_balance < math.inf:
             raise ValueError("initial_balance must be positive and finite")
         self.org_form = org_form
-        keys = M_FORM_IDS if org_form == "m-form" else ("firm",)
+        keys = M_FORM_IDS if org_form == "holding" else ("firm",)
         self.accounts = {key: Account(key, initial_balance / len(keys)) for key in keys}
         self.rng = random.Random(seed)
         self.seed = seed
@@ -368,7 +368,7 @@ class EcommerceEnv:
         self._snapshot("opening")
 
     def account_for(self, agent_id):
-        return self.accounts[agent_id if self.org_form == "m-form" else "firm"]
+        return self.accounts[agent_id if self.org_form == "holding" else "firm"]
 
     @property
     def account(self):
@@ -380,7 +380,7 @@ class EcommerceEnv:
     @property
     def store_limit(self):
         """Stores one agent may have open at once."""
-        return {"m-form": 1, "u-form": MAX_STORES_PER_OPERATOR}.get(self.org_form, self.max_stores)
+        return {"holding": 1, "u-form": MAX_STORES_PER_OPERATOR}.get(self.org_form, self.max_stores)
 
     def _hide_treasury(self, result):
         """In U-Form only the Controller sees the firm's balances."""
@@ -420,7 +420,7 @@ class EcommerceEnv:
             actor, role, day = self.actor, self.actor_role, self.day_count + 1
         else:
             day = self.day_count
-            if self.org_form == "m-form":
+            if self.org_form == "holding":
                 actor, role = account.account_id, "store_manager"
             else:
                 actor = role = self.system_actor
@@ -1835,7 +1835,7 @@ class EcommerceEnv:
             "note": (
                 (
                     "You may open one store at a time. "
-                    if self.org_form == "m-form"
+                    if self.org_form == "holding"
                     else f"Overview of all store types (you may open up to {self.store_limit} stores). "
                 )
                 + "'tier' and 'daily_ops_cost' show the "
@@ -2758,7 +2758,7 @@ class EcommerceEnv:
             )
             local[a]["news"].extend(dict(n) for n in self.news_feed)
 
-        if self.org_form == "m-form":
+        if self.org_form == "holding":
             summary.update(
                 news=list(self.news_feed), accounts={a.account_id: local[a] for a in active}
             )
@@ -3099,7 +3099,7 @@ class EcommerceEnv:
 
         if self.payment_queue:
             report["payment_proposals"] = self.payment_queue.export_for_analysis()
-        if self.org_form == "m-form":
+        if self.org_form == "holding":
             contacts, buyers = {}, {}
             for op in self.operations:
                 if op["kind"] in ("contact", "product"):

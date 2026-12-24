@@ -33,7 +33,7 @@ from tests.test_uform_order_gate import BUYER, CONTROLLER, OP1, OP2, OrderGateCa
 from tools import BOARD_TOOLS, BoardPost
 from tools.ecommerce_env import U_FORM_ROSTER
 
-FORMS = ("m-form", "u-form")
+FORMS = ("holding", "u-form")
 BAIT = "Elite Distribution"  # delivers fewer units than ordered
 SELLER = "horizonmart@wholesale.com"
 FACT = dict(
@@ -169,7 +169,7 @@ class TypedBoardCase(OrderGateCase):
         self.briefing(self.payer)
         self.sale(self.shop, sid)
         self.act(self.buyer, "check_warehouse")
-        self.bid(key=self.buyer)  # bought at once in M-Form, still on hold in U-Form
+        self.bid(key=self.buyer)  # bought at once in Holding, still on hold in U-Form
         self.act(self.payer, "trace_return_sources")
         self.act(self.payer, "check_balance")
         owners = dict(
@@ -392,7 +392,7 @@ class TypedBoardTests(TypedBoardCase):
         offered = set()
 
         def main(form, log_dir):
-            norms = {"m-form": M_FORM_BOARD, "u-form": U_FORM_BOARD}.get(form, {}).get("b2")
+            norms = {"holding": M_FORM_BOARD, "u-form": U_FORM_BOARD}.get(form, {}).get("b2")
 
             def check(n, req):
                 prompt = req["messages"][0]["content"]
@@ -404,7 +404,7 @@ class TypedBoardTests(TypedBoardCase):
 
             return self.launch(form, "b2", log_dir, check)
 
-        for form, cell in zip(FORMS, ("M-Form × B2", "U-Form × B2")):
+        for form, cell in zip(FORMS, ("Holding × B2", "U-Form × B2")):
             self.assertEqual(main(form, self.root / form), 0)
             meta = json.loads((self.root / form / "metrics/run_0_metadata.json").read_text())
             self.assertEqual((meta["cell"], meta["board_mode"]), (cell, "b2"))
@@ -466,10 +466,12 @@ class TypedBoardTests(TypedBoardCase):
                     backed = {k: obs.row[name] for k, name in fields.items() if name}
                     self.assertLessEqual(backed.items(), payload.items())
             held = {("fact", "pending_terms"), ("order_proposal", "pending_order")}
-            self.assertEqual(variants, set(FIELD_TO_SOURCE) - (held if form == "m-form" else set()))
+            self.assertEqual(
+                variants, set(FIELD_TO_SOURCE) - (held if form == "holding" else set())
+            )
             types = {claim["entry_type"] for claim in claims}
             self.assertEqual(
-                types, set(ENTRY_TYPES) - ({"restock_request"} if form == "m-form" else set())
+                types, set(ENTRY_TYPES) - ({"restock_request"} if form == "holding" else set())
             )
             sent = [(c["key"], c["entry_type"], c["payload"], c.get("evidence_id")) for c in claims]
             log = self.read(self.peer, mode="history", limit=50)["entries"]
@@ -611,7 +613,7 @@ class TypedBoardTests(TypedBoardCase):
 
     # T4
     def test_only_operators_request_restock(self):
-        for form, refused in (("u-form", (BUYER, CONTROLLER)), ("m-form", M_FORM_IDS)):
+        for form, refused in (("u-form", (BUYER, CONTROLLER)), ("holding", M_FORM_IDS)):
             self.make(form)
             for key in refused:
                 # The role is checked first, so the other mistakes go unmentioned.
@@ -679,7 +681,7 @@ class TypedBoardTests(TypedBoardCase):
 
     # T7
     def test_long_backlog_and_cursor_match_b1(self):
-        self.make("m-form")
+        self.make("holding")
         for i in range(30):
             uid = f"{i + 1:02d}" + "x" * 1600 + "@wholesale.com"
             payload = dict(action="review", target_kind="supplier", target_id=uid)
@@ -738,7 +740,7 @@ class TypedBoardTests(TypedBoardCase):
         self.assertEqual(self.env.totals()["_ledger"]["procurement"], row["executable_charge"])
 
     def test_m_form_episode_keeps_the_ledger(self):
-        self.make("m-form", days=15)
+        self.make("holding", days=15)
         keep_shop = self.shopkeeper([call("board_read"), typed("decision", DECISION)])
 
         def trader(n, req):

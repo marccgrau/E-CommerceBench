@@ -448,8 +448,8 @@ python run.py --model gemini-3.5-flash --max-days 2 --seed 7          # smoke te
 python run.py --model gemini-3.5-flash                               # full 365-day episode
 python run.py --model gemini-3.5-flash --runs 5                      # 5 parallel episodes
 python run.py --model claude-opus-4-8 --org-form flat --board-mode b1 --seed 7 --max-days 10
-python run.py --model claude-opus-4-8 --org-form m-form --seed 7 --max-days 10
-python run.py --model claude-opus-4-8 --org-form m-form --board-mode b1 --seed 7 --max-days 10
+python run.py --model claude-opus-4-8 --org-form holding --seed 7 --max-days 10
+python run.py --model claude-opus-4-8 --org-form holding --board-mode b1 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form u-form --board-mode b1 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form u-form --board-mode b2 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form u-form --board-mode b3 --seed 7 --max-days 10
@@ -467,11 +467,13 @@ with the original leaderboard.
 In every arm, an agent pays a supplier's one-time VIP fee by calling `chatbox`
 with `pay_vip_fee=true` and no negotiation block. Prose never triggers the fee.
 
-[M-Form × No-Board](docs/specs/03-mform-isolated-budgets.md) gives each of four
+[Holding × No-Board](docs/specs/03-mform-isolated-budgets.md) gives each of four
 Store Managers one store slot, a quarter of starting cash (¥25,000 by default),
 private stock, quotes, 20 memos and five calls per day. Ten consecutive negative
 bank closes freeze that division. Its remaining signed balance still counts
-toward the firm score. Unused calls expire.
+toward the firm score. Unused calls expire. This form was called M-Form until
+[Spec 24](docs/specs/24-head-office.md). Its specs still use the old name, and
+finished runs from that time load as Holding.
 
 Supplier chat is shared, including anything managers type. A VIP fee buys
 membership for everyone but costs only the payer. Managers also share supplier
@@ -481,7 +483,7 @@ can buy the same SKU but must list it in succession. The analysis file records
 store openings and closures in `operations` and separates shared supplier
 contacts from shared purchases in `supplier_reuse`.
 
-`--board-mode b1` adds [M-Form × B1](docs/specs/04-open-prose-board-b1.md), a
+`--board-mode b1` adds [Holding × B1](docs/specs/04-open-prose-board-b1.md), a
 shared append-only board of prose posts up to 2,000 characters. `board_read`
 returns the teammates' posts an agent has not seen yet, or only the newest ones
 that fit in 32,768 characters plus the ID range it left out. A `history` lookup
@@ -506,7 +508,7 @@ failed check puts the negotiation back at the agreed price. Products from an
 unpaid VIP supplier wait for that supplier's fee. The analysis file lists every
 proposal and its outcome in `payment_proposals`.
 
-`--board-mode b2` gives M-Form or U-Form a [typed board](docs/specs/06-typed-schema-board-b2.md)
+`--board-mode b2` gives Holding or U-Form a [typed board](docs/specs/06-typed-schema-board-b2.md)
 instead of a prose one. A post is one of five records: `fact`, `fail` (an order
 that arrived short), `restock_request` (Store Operators only), `order_proposal`
 or `decision`. Prose, unknown fields and out-of-range values are refused.

@@ -17,7 +17,7 @@ DAYS = 8
 ROSTERS = {
     ("solo", "none"): ["solo"],
     ("flat", "b1"): FLAT_IDS,
-    ("m-form", "b1"): M_FORM_IDS,
+    ("holding", "b1"): M_FORM_IDS,
     ("u-form", "b3"): [key for key, _ in U_FORM_ROSTER],
 }
 PLAN = [{"product_id": SKU, "quantity": 2, "retail_price": 240}]
