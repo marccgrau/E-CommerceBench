@@ -24,6 +24,7 @@ from tools.ecommerce_env import DATA_DIR, peak_drawdown
 BOARDS = ("b1", "b2", "b3")
 CELLS = {  # (org_form, board_mode) -> the cell name in the metadata
     ("solo", "none"): "Solo",
+    ("flat", "b1"): "Flat × B1",
     ("m-form", "none"): "M-Form × No-Board",
     **{
         (form, mode): f"{form.title()} × {mode.upper()}"
@@ -629,6 +630,9 @@ MAX_WEALTH_LOSS = 0.05
 ROUNDING = 1e-9  # so a threshold met exactly is met
 ADJACENT = {"b1": "b2", "b3": "b2", "b2": "b3"}
 FORMS = ("m-form", "u-form")
+BOARD_CELLS = {  # the board experiment: Solo, and both forms with every board
+    cell: name for cell, name in CELLS.items() if cell[0] in ("solo", *FORMS)
+}
 SOLO = CELLS["solo", "none"]
 IDENTITY = ("seed", "horizon", "initial_balance")
 
@@ -710,7 +714,7 @@ def _contrasts():
     def minus(a, b):
         return {CELLS[a]: 1, CELLS[b]: -1}
 
-    steps = [(("m-form", "b1"), ("m-form", "none"))]
+    steps = [(("m-form", "b1"), ("m-form", "none")), (("u-form", "b1"), ("flat", "b1"))]
     steps += [((f, a), (f, b)) for f in FORMS for a, b in (("b2", "b1"), ("b3", "b2"))]
     steps += [(("u-form", mode), ("m-form", mode)) for mode in BOARDS]
     steps += [(cell, ("solo", "none")) for cell in CELLS if cell[0] != "solo"]

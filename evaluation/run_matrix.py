@@ -7,7 +7,8 @@ Usage:
     python evaluation/run_matrix.py --stage 3 --models M1 M2 --seeds 4 5 6 --output-dir log/stage3 \\
         --stage2-dir log/stage2
 
-Stages 1 and 2 run all eight cells. Stage 3 runs the cells that the Stage 2 results select.
+Stages 1 and 2 run the eight cells of the board experiment. Stage 3 runs the cells that the
+Stage 2 results select.
 """
 
 import argparse
@@ -21,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 from agent.ecommerce_agent import load_models_config
 from evaluation.metrics import (
-    CELLS,
+    BOARD_CELLS,
     load_matrix,
     print_matrix,
     select_stage3_cells,
@@ -59,11 +60,11 @@ def stage3_cells(stage2_dir, models, seeds):
     if used := set(manifest["seeds"]) & set(seeds):
         raise ValueError(f"Stage 3 needs fresh seeds, but Stage 2 used {sorted(used)}")
     records, errors = load_matrix(stage2_dir)
-    expected = len(CELLS) * len(models) * len(manifest["seeds"])
+    expected = len(BOARD_CELLS) * len(models) * len(manifest["seeds"])
     if errors or len(records) != expected:
         raise ValueError("\n".join([f"Stage 2 has {len(records)}/{expected} valid runs", *errors]))
     names = select_stage3_cells(records, manifest["seeds"])["cells"]
-    return [cell for cell, name in CELLS.items() if name in names]
+    return [cell for cell, name in BOARD_CELLS.items() if name in names]
 
 
 def main(argv=None, launch=launch):
@@ -90,7 +91,7 @@ def main(argv=None, launch=launch):
         parser.error(f"{args.output_dir} exists already")
     try:
         pinned = pin(args.models)
-        cells = list(CELLS)
+        cells = list(BOARD_CELLS)
         if args.stage == 3:
             cells = stage3_cells(args.stage2_dir, args.models, args.seeds)
     except (OSError, LookupError, ValueError) as e:
@@ -98,7 +99,7 @@ def main(argv=None, launch=launch):
 
     plan = [
         dict(
-            cell=CELLS[cell],
+            cell=BOARD_CELLS[cell],
             args=cell_args(
                 *cell,
                 model=model,
@@ -120,7 +121,7 @@ def main(argv=None, launch=launch):
             seeds=args.seeds,
             max_days=days,
             max_turns=args.max_turns,
-            cells=[CELLS[cell] for cell in cells],
+            cells=[BOARD_CELLS[cell] for cell in cells],
             **pinned,
             runs=plan,
         ),

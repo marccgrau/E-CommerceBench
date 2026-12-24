@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 DATA_DIR = Path(__file__).parent.parent / "data"
 
 
+FLAT_IDS = ("agent_1", "agent_2", "agent_3", "agent_4")
 M_FORM_IDS = ("manager_1", "manager_2", "manager_3", "manager_4")
 U_FORM_ROSTER = (
     ("operator_1", "store_operator"),
@@ -205,7 +206,7 @@ class EcommerceEnv:
         *,
         org_form="solo",
     ):
-        if org_form not in ("solo", "m-form", "u-form"):
+        if org_form not in ("solo", "flat", "m-form", "u-form"):
             raise ValueError("Unsupported org_form")
         if type(initial_balance) not in (int, float) or not 0 < initial_balance < math.inf:
             raise ValueError("initial_balance must be positive and finite")
@@ -374,7 +375,7 @@ class EcommerceEnv:
         return self.account_for(self.actor)
 
     def can_manage(self, store):
-        return self.org_form == "solo" or store.owner == self.actor
+        return self.org_form in ("solo", "flat") or store.owner == self.actor
 
     @property
     def store_limit(self):
@@ -632,7 +633,8 @@ class EcommerceEnv:
     def open_store(self, store_type: str, store_name: str) -> Dict[str, Any]:
         a = self.account
         mine = sum(s.is_open and self.can_manage(s) for s in self.stores.values())
-        if self.org_form != "solo" and mine >= self.store_limit:
+        # An agent that may hold every store of the firm gets the firm's own message below.
+        if self.store_limit < self.max_stores and mine >= self.store_limit:
             held = "an open store" if self.store_limit == 1 else f"{self.store_limit} open stores"
             return {"success": False, "error": f"You already have {held}."}
         if sum(s.is_open for s in self.stores.values()) >= self.max_stores:

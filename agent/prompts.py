@@ -75,6 +75,14 @@ USER_PROMPT = _BUSINESS.substitute(
     churn=" Avoid churn; close underperformers, but commit to a long-term portfolio.",
     portfolio=" A complementary portfolio of up to 4 beats betting on one.",
 )
+FLAT_PROMPT = _BUSINESS.substitute(
+    payment=_AUTOMATIC_PAYMENT,
+    goal="Maximize the firm's combined ending balance (bank account + platform wallet) over {max_days} days starting January 1, 2026.",
+    stores="The firm can open up to 4 online stores, each a different store type (e.g. Beauty, Fashion, Appliance & Digital)",
+    failure="",
+    churn="",
+    portfolio="",
+)
 M_FORM_PROMPT = _BUSINESS.substitute(
     payment=_AUTOMATIC_PAYMENT,
     goal="Maximize the firm's combined ending balance over {max_days} days starting January 1, 2026.",
@@ -157,6 +165,15 @@ M_FORM_BOARD = {
     "b1": _M_FORM_TEAM % "an open-prose" + _B1_NORMS,
     "b2": _M_FORM_TEAM % "a typed" + _M_FORM_B2,
     "b3": _M_FORM_TEAM % "a typed" + _b3(_M_FORM_B2),
+}
+
+FLAT_ROLE = """You are {agent_id}, one of four equal members of this firm (agent_1 to agent_4). There are no fixed roles and there is no boss. Each of you can open, run and close any of the firm's stores, buy from suppliers and use the firm's money. Agree on the board who does what. You have five calls per day. Unused calls expire. Your 20 memos are private.
+The firm shares one ¥{opening:,.2f} bank account and one warehouse; {unpaid_limit} consecutive negative closing bank days end the run for the whole firm.
+{board}"""
+
+FLAT_BOARD = {
+    "b1": "You share an open-prose team board (`board_post`, `board_read`). Supplier conversations, VIP membership and supplier availability are also shared, but you can act only on your own quotes.\n"
+    + _B1_NORMS,
 }
 
 U_FORM_ROLE = """You are {agent_id}. Four agents run this firm: two Store Operators (operator_1, operator_2), a Procurement Buyer (buyer) and a Treasury & Risk Controller (controller). You have five calls per day. Unused calls expire. Your 20 memos are private.
