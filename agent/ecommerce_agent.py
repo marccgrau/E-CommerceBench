@@ -165,8 +165,10 @@ class EcommerceBenchAgent:
                 raise ValueError(f"{label} requires its {len(team)} agents in canonical order")
         messages = job.get("messages")
         if messages is None:
-            business = prompt.replace("{max_days}", str(info["max_day"])).replace(
-                "{initial_balance}", f"{opening:,.2f}" if team else str(opening)
+            business = (
+                prompt.replace("{max_days}", str(info["max_day"]))
+                .replace("{initial_balance}", f"{opening:,.2f}" if team else str(opening))
+                .replace("{idle_penalty}", f"{info['idle_penalty']:,.2f}")
             )
             window = CONTEXT_WINDOW_PROMPT.format(
                 max_token_capacity=cap, context_clear_at_least=CLEAR_AT_LEAST

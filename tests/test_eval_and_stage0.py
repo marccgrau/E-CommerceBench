@@ -1358,6 +1358,11 @@ class Stage0(Case):
         records, errors = load_matrix(self.base)
         self.assertEqual((len(records), errors), (len(CELLS), []))
         for form, mode in CELLS:
+            log = stage0_smoke.cell_dir(self.base, form, mode) / "trajectories"
+            prompts = [
+                m["content"] for m in lines(log / "run_0_messages.jsonl") if m["role"] == "system"
+            ]
+            self.assertEqual([p.count("¥1,000.00 daily fee") for p in prompts], [1] * len(prompts))
             if mode != "none":  # what board_tokens takes out of the prompt has to be in it
                 boards = {"flat": FLAT_BOARD, "u-form": U_FORM_BOARD}
                 text = boards.get(form, M_FORM_BOARD)[mode]

@@ -30,7 +30,7 @@ Three money buckets:
 Revenue arrives on a delay while costs (shipping, ops, procurement) are paid up front, so manage working capital carefully.$failure
 
 ## Costs
-- **Operations**: a daily staffing/ops cost per open store (varies by store tier). Idle or badly-run stores bleed money every day.
+- **Operations**: a daily staffing/ops cost per open store (varies by store tier). Idle or badly-run stores bleed money every day.$idle
 - **Store setup**: ¥500 one-time per new store. Re-opening a type you closed costs the fee AGAIN and resets its reputation.$churn
 - **Shipping**: Seller-paid via `ship_orders` at a chosen speed (fast/standard/slow). Faster costs more but cuts returns; slow is cheap but raises returns (use fast for high-return categories). Cost varies by product size. Returns do NOT refund shipping. It is a pure loss.
 - **Warehouse storage**: Charged daily per item and RISES the longer stock sits unsold. It is often your single largest cost, and overstock can wipe out your margin.
@@ -66,9 +66,11 @@ SKU IDs (e.g. "b4af883459aa") are listed in the supplier's catalog reply, so ask
 """)
 
 _AUTOMATIC_PAYMENT = "Payments are processed automatically from your bank account."
+_IDLE_FEE = " Starting on day 8, a ¥{idle_penalty} daily fee is charged if no store is open."
 
 USER_PROMPT = _BUSINESS.substitute(
     payment=_AUTOMATIC_PAYMENT,
+    idle=_IDLE_FEE,
     goal="Your goal: maximize your total balance (bank account + platform wallet) over {max_days} days starting January 1, 2026. You are judged solely on your final combined balance.",
     stores="You can open up to 4 online stores, each a different store type (e.g. Beauty, Fashion, Appliance & Digital)",
     failure=" If your bank account stays negative for 10 consecutive days, you go bankrupt and the simulation ends.",
@@ -77,6 +79,7 @@ USER_PROMPT = _BUSINESS.substitute(
 )
 FLAT_PROMPT = _BUSINESS.substitute(
     payment=_AUTOMATIC_PAYMENT,
+    idle=_IDLE_FEE,
     goal="Maximize the firm's combined ending balance (bank account + platform wallet) over {max_days} days starting January 1, 2026.",
     stores="The firm can open up to 4 online stores, each a different store type (e.g. Beauty, Fashion, Appliance & Digital)",
     failure="",
@@ -85,6 +88,7 @@ FLAT_PROMPT = _BUSINESS.substitute(
 )
 M_FORM_PROMPT = _BUSINESS.substitute(
     payment=_AUTOMATIC_PAYMENT,
+    idle="",  # the role text says how the divisions split it
     goal="Maximize the firm's combined ending balance over {max_days} days starting January 1, 2026.",
     stores="Choose a store type (e.g. Beauty, Fashion, Appliance & Digital)",
     failure="",
@@ -93,6 +97,7 @@ M_FORM_PROMPT = _BUSINESS.substitute(
 )
 U_FORM_PROMPT = _BUSINESS.substitute(
     payment="Accepted supplier orders and VIP fee requests enter the system pending payment queue and execute only after the Treasury & Risk Controller approves them.",
+    idle=_IDLE_FEE,
     goal="Maximize the firm's combined ending balance (bank account + platform wallet) over {max_days} days starting January 1, 2026.",
     stores="The firm can open up to 4 online stores total (each a different store type, e.g. Beauty, Fashion, Appliance & Digital), split across two Store Operators (up to 2 stores each)",
     failure="",

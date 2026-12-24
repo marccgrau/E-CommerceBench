@@ -463,7 +463,9 @@ once everyone has used or forfeited their share, or ended their own day early
 with the free tool `finish_day`. Rejected calls count.
 Only the first call in a reply can run. A chatbox call takes one `uid` and at
 most one negotiation for one SKU. Results under this clock are not comparable
-with the original leaderboard.
+with the original leaderboard. Every agent is also told about the idle fee, the
+¥1,000 charged for a day without an open store from day 8 on. The original prompt
+does not mention it.
 
 In every arm, an agent pays a supplier's one-time VIP fee by calling `chatbox`
 with `pay_vip_fee=true` and no negotiation block. Prose never triggers the fee.

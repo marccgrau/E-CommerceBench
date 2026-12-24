@@ -126,5 +126,6 @@ Existing tests that loop over `CELLS` and expect eight entries switch to `BOARD_
 ## 7. Handoff
 
 - **One known difference from Solo.** Solo's prompt, which comes from the original benchmark, contains two pieces of advice that no team prompt has: avoid churn, and spread over up to four stores. The flat team follows the other teams. Mention this when reporting Flat vs Solo.
+- **The idle fee is known in every setup.** The original prompt does not mention the ¥1,000 fee for a day without an open store. Solo, Flat and U-Form read about it under Costs, Holding and M-Form in their role text.
 - No live run is part of this ticket. A 10-day test of this cell alone costs roughly $0.10 with `gpt-6-luna` and needs the owner's yes.
 - `run_matrix.py` does not launch the structure comparison. Its runs are started one by one with `run.py` and compared with `compare_runs.py`, which takes any set of run folders.
