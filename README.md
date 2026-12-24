@@ -448,7 +448,8 @@ python run.py --model gemini-3.5-flash --max-days 2 --seed 7          # smoke te
 python run.py --model gemini-3.5-flash                               # full 365-day episode
 python run.py --model gemini-3.5-flash --runs 5                      # 5 parallel episodes
 python run.py --model claude-opus-4-8 --org-form flat --board-mode b1 --seed 7 --max-days 10
-python run.py --model claude-opus-4-8 --org-form m-form --seed 7 --max-days 10
+python run.py --model claude-opus-4-8 --org-form holding --seed 7 --max-days 10
+python run.py --model claude-opus-4-8 --org-form holding --board-mode b1 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form m-form --board-mode b1 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form u-form --board-mode b1 --seed 7 --max-days 10
 python run.py --model claude-opus-4-8 --org-form u-form --board-mode b2 --seed 7 --max-days 10
@@ -467,11 +468,14 @@ with the original leaderboard.
 In every arm, an agent pays a supplier's one-time VIP fee by calling `chatbox`
 with `pay_vip_fee=true` and no negotiation block. Prose never triggers the fee.
 
-[M-Form × No-Board](docs/specs/03-mform-isolated-budgets.md) gives each of four
+[Holding × No-Board](docs/specs/03-mform-isolated-budgets.md) gives each of four
 Store Managers one store slot, a quarter of starting cash (¥25,000 by default),
 private stock, quotes, 20 memos and five calls per day. Ten consecutive negative
 bank closes freeze that division. Its remaining signed balance still counts
-toward the firm score. Unused calls expire.
+toward the firm score. Unused calls expire. Until
+[Spec 24](docs/specs/24-head-office.md) this form was called `m-form`, a name that
+now stands for the form with a head office. Older specs still use the old name,
+and finished runs from that time load as Holding.
 
 Supplier chat is shared, including anything managers type. A VIP fee buys
 membership for everyone but costs only the payer. Managers also share supplier
@@ -481,7 +485,7 @@ can buy the same SKU but must list it in succession. The analysis file records
 store openings and closures in `operations` and separates shared supplier
 contacts from shared purchases in `supplier_reuse`.
 
-`--board-mode b1` adds [M-Form × B1](docs/specs/04-open-prose-board-b1.md), a
+`--board-mode b1` adds [Holding × B1](docs/specs/04-open-prose-board-b1.md), a
 shared append-only board of prose posts up to 2,000 characters. `board_read`
 returns the teammates' posts an agent has not seen yet, or only the newest ones
 that fit in 32,768 characters plus the ID range it left out. A `history` lookup
@@ -496,6 +500,16 @@ accept only what it negotiated itself. Payments are immediate, as in Solo. Ten
 consecutive negative bank closes end the run for all four. Flat runs only with
 `--board-mode b1`.
 
+[M-Form × B1](docs/specs/24-head-office.md) is Holding × B1 with a head office as
+fifth agent, so each agent has four calls per day. The head office does not run
+stores. Its report each morning shows the cash, stock, result and stores of every
+division. With `move_cash` it moves bank money between the divisions and its own
+reserve, which starts at ¥0, and with `move_slot` it moves the firm's four store
+slots. A division that loses its slot keeps its open store until its manager
+closes it. The head office pays no idle fee, and its reserve counts toward the
+firm score. The run ends once all four divisions have shut down. M-Form runs only
+with `--board-mode b1`.
+
 [U-Form × B1](docs/specs/05-uform-order-gate.md) splits one firm by function: two
 Store Operators with up to two stores each, a Procurement Buyer, and a Treasury &
 Risk Controller. They share one bank account and warehouse, and each role gets
@@ -506,7 +520,7 @@ failed check puts the negotiation back at the agreed price. Products from an
 unpaid VIP supplier wait for that supplier's fee. The analysis file lists every
 proposal and its outcome in `payment_proposals`.
 
-`--board-mode b2` gives M-Form or U-Form a [typed board](docs/specs/06-typed-schema-board-b2.md)
+`--board-mode b2` gives Holding or U-Form a [typed board](docs/specs/06-typed-schema-board-b2.md)
 instead of a prose one. A post is one of five records: `fact`, `fail` (an order
 that arrived short), `restock_request` (Store Operators only), `order_proposal`
 or `decision`. Prose, unknown fields and out-of-range values are refused.
@@ -524,8 +538,8 @@ memo replaces the previous draft, or the oldest note if all 20 memos are in use.
 Malformed posts are refused as in B2 and not saved.
 
 [Stage 0](docs/specs/08-eval-and-stage0-smoke.md) checks a model before longer runs.
-It runs the offline tests, then one 10-day run of each of the nine cells with
-live calls. It passes only if every run finishes cleanly and, in all seven board
+It runs the offline tests, then one 10-day run of each of the ten cells with
+live calls. It passes only if every run finishes cleanly and, in all eight board
 cells, an agent read a teammate's post. `stage0_report.json` lists the result per
 cell. `--cells flat_b1` runs and judges only the named cells, written
 `<org-form>_<board-mode>`. `--scripted-only` stops after the tests and costs
@@ -537,9 +551,9 @@ python evaluation/stage0_smoke.py --model gemini-3.5-flash --seed 100 --cells fl
 ```
 
 `run_matrix.py` launches the paired board experiment, one run after the other.
-Stage 1 is one seed of its eight cells (all but Flat) over 90 days, Stage 2 three
-seeds, and Stage 3 three fresh seeds over 365 days of the five cells that Stage 2
-selects. Each stage writes a manifest of its settings and seeds, and a summary as
+Stage 1 is one seed of its eight cells (all but Flat and M-Form) over 90 days,
+Stage 2 three seeds, and Stage 3 three fresh seeds over 365 days of the five cells
+that Stage 2 selects. Each stage writes a manifest of its settings and seeds, and a summary as
 JSON and CSV. Every `--output-dir` has to be new.
 
 ```bash
@@ -573,7 +587,7 @@ for each session. Balance files distinguish daily `close` from `post_freeze` and
 in metadata because insolvency can occur on the last day.
 
 Run the offline tests with
-`python -m unittest tests.test_flat_team tests.test_checkpoint tests.test_eval_and_stage0 tests.test_write_gated_board_b3 tests.test_typed_schema_board_b2 tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
+`python -m unittest tests.test_head_office tests.test_flat_team tests.test_checkpoint tests.test_eval_and_stage0 tests.test_write_gated_board_b3 tests.test_typed_schema_board_b2 tests.test_uform_order_gate tests.test_open_prose_board_b1 tests.test_mform_isolated_budgets tests.test_multi_agent_env -v`.
 
 Analysis of a finished run:
 

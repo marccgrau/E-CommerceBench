@@ -71,7 +71,11 @@ class DivisionCase(unittest.TestCase):
 
     def make(self, days=30, npc=supplier, **options):
         info = dict(
-            org_form="m-form", max_day=days, seed=39, run_index=self.index, initial_balance=100000.0
+            org_form="holding",
+            max_day=days,
+            seed=39,
+            run_index=self.index,
+            initial_balance=100000.0,
         )
         self.index += 1
         self.manager = EcommerceToolManager.init(
@@ -152,7 +156,12 @@ class DivisionCase(unittest.TestCase):
         self.assertTrue(all(map(math.isfinite, (total, *ledger.values()))))
         self.assertAlmostEqual(
             total,
-            opening - expenses + ledger["revenue_net"] + ledger.get("commission_reversed", 0),
+            opening
+            - expenses
+            + ledger["revenue_net"]
+            + ledger.get("commission_reversed", 0)
+            + ledger.get("transfer_in", 0)
+            - ledger.get("transfer_out", 0),
             delta=0.01,
         )
 
@@ -220,7 +229,7 @@ class Divisions(DivisionCase):
             "--model",
             "script",
             "--org-form",
-            "m-form",
+            "holding",
             "--max-days",
             "1",
             "--log-dir",
@@ -243,12 +252,12 @@ class Divisions(DivisionCase):
         meta = json.loads((self.root / "metrics/run_0_metadata.json").read_text())
         self.assertEqual(
             (meta["cell"], meta["model"], meta["slots_per_agent"]),
-            ("M-Form × No-Board", "script", 5),
+            ("Holding × No-Board", "script", 5),
         )
         self.assertEqual([a["account_id"] for a in meta["agents"]], list(M_FORM_IDS))
         self.assertEqual([a["bank_balance"] for a in meta["accounts"].values()], [25000] * 4)
         runner = EcommerceBenchAgent("script", seed=7, run_index=2, log_dir=self.root, max_day=4)
-        job = {"agent_info": dict(org_form="m-form", max_day=1, initial_balance=100000.01, seed=3)}
+        job = {"agent_info": dict(org_form="holding", max_day=1, initial_balance=100000.01, seed=3)}
         result = offline(runner, job)
         self.assertEqual(result["agent_info"]["seed"], 9)
         self.assertEqual((result["final_day"], result["final_state"]), (1, 100000.01))
@@ -256,10 +265,12 @@ class Divisions(DivisionCase):
         self.assertEqual(
             [a["initial_balance"] for a in meta["accounts"].values()], [25000.0025] * 4
         )
-        self.assertEqual(len({id(a) for a in EcommerceEnv(org_form="m-form").accounts.values()}), 4)
+        self.assertEqual(
+            len({id(a) for a in EcommerceEnv(org_form="holding").accounts.values()}), 4
+        )
 
         bad = self.root / "bad"
-        runner = EcommerceBenchAgent("script", org_form="m-form", log_dir=bad)
+        runner = EcommerceBenchAgent("script", org_form="holding", log_dir=bad)
         for change in (
             dict(agent_id=A),
             dict(agent_role="buyer"),
@@ -300,7 +311,7 @@ class Divisions(DivisionCase):
 
             client.action = check
         runner = EcommerceBenchAgent(
-            "script", org_form="m-form", max_day=4, max_token_capacity=23800, log_dir=self.root
+            "script", org_form="holding", max_day=4, max_token_capacity=23800, log_dir=self.root
         )
         offline(runner, scripts=scripts)
         events = lines(self.root / "trajectories/run_0_messages.jsonl")
@@ -921,17 +932,17 @@ class Divisions(DivisionCase):
     def test_horizon_ties(self):
         for i, (days, opened, form) in enumerate(
             (
-                (10, 4, "m-form"),
-                (10, 1, "m-form"),
-                (11, 4, "m-form"),
+                (10, 4, "holding"),
+                (10, 1, "holding"),
+                (11, 4, "holding"),
                 (10, 1, "solo"),
                 (10, 1, "shared"),
             )
         ):
-            firm = form == "m-form"
+            firm = form == "holding"
             runner = EcommerceBenchAgent(
                 "script",
-                org_form="m-form" if firm else "solo",
+                org_form="holding" if firm else "solo",
                 max_day=days,
                 log_dir=self.root,
                 run_index=i,
@@ -1025,7 +1036,7 @@ class Divisions(DivisionCase):
         self.assertEqual(*outputs)
 
     def test_unscored_cap_and_failures(self):
-        runner = EcommerceBenchAgent("script", org_form="m-form", max_day=2, log_dir=self.root)
+        runner = EcommerceBenchAgent("script", org_form="holding", max_day=2, log_dir=self.root)
         capped = offline(runner, {"agent_info": {"max_turn": 21}})
         self.assertEqual(capped["termination_reason"], "max_turns_reached")
         self.assertEqual(capped["final_day"], 1)
@@ -1065,7 +1076,7 @@ class Divisions(DivisionCase):
 
 def replay(directory):
     runner = EcommerceBenchAgent(
-        "script", org_form="m-form", max_day=10, seed=39, log_dir=directory
+        "script", org_form="holding", max_day=10, seed=39, log_dir=directory
     )
     roster = [
         dict(agent_id=k, agent_role="store_manager", overrides={"api_key": f"credential_{k}"})

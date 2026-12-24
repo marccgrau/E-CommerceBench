@@ -38,6 +38,7 @@ SUITE = [
         "multi_agent_env",
         "checkpoint",
         "flat_team",
+        "head_office",
         "mform_isolated_budgets",
         "open_prose_board_b1",
         "uform_order_gate",

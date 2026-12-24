@@ -19,16 +19,17 @@ from agent.observations import Observation, ObservationRegistry
 from board.gate import PROVENANCE_ERROR_CODES, ProvenanceError, verify_b3_provenance
 from board.schema import FIELD_TO_SOURCE
 from tools import BOARD_TOOLS
-from tools.ecommerce_env import DATA_DIR, peak_drawdown
+from tools.ecommerce_env import DATA_DIR, DIVISIONAL, HEAD_OFFICE, peak_drawdown
 
 BOARDS = ("b1", "b2", "b3")
 CELLS = {  # (org_form, board_mode) -> the cell name in the metadata
     ("solo", "none"): "Solo",
     ("flat", "b1"): "Flat × B1",
-    ("m-form", "none"): "M-Form × No-Board",
+    ("m-form", "b1"): "M-Form × B1",
+    ("holding", "none"): "Holding × No-Board",
     **{
         (form, mode): f"{form.title()} × {mode.upper()}"
-        for form in ("m-form", "u-form")
+        for form in ("holding", "u-form")
         for mode in BOARDS
     },
 }
@@ -124,9 +125,12 @@ def load_and_validate_run(session, index=0):
             board=None,
             **{name: _parse(session / path.format(prefix)) for name, path in FILES.items()},
         )
+        if run.meta["org_form"] == "m-form" and HEAD_OFFICE not in run.meta["accounts"]:
+            # Written before the head office existed. What was called M-Form then is a holding.
+            run.meta.update(org_form="holding", cell=run.meta["cell"].replace("M-Form", "Holding"))
         run.balance.sort(key=lambda r: (r["day"], PHASES.index(r["phase"])))
         run.results = list(tool_results(run.messages))
-        if run.meta["org_form"] == "m-form":
+        if run.meta["org_form"] in DIVISIONAL:
             run.divisions = _parse(session / f"balance/{prefix}_division_balances.csv")
         board = session / f"trajectories/{prefix}_board.jsonl"
         if run.meta["board_mode"] != "none" or board.exists():
@@ -154,7 +158,7 @@ def _fallbacks(run):
 
 def _unbalanced(opening, bank, wallet, escrow, total, ledger):
     """Spec 03 section 4.7. NaN fails both comparisons."""
-    income = {"revenue_net", "commission_reversed"}
+    income = {"revenue_net", "commission_reversed", "transfer_in"}
     posted = math.fsum(v if k in income else -v for k, v in ledger.items())
     return not (
         abs(opening + posted - total) <= CENT and abs(bank + wallet + escrow - total) <= CENT
@@ -171,6 +175,9 @@ def _books(run):
     firm = [last[b] for b in buckets]
     if _unbalanced(meta["initial_balance"], *firm, meta["final_total_assets"], meta["ledger"]):
         yield f"the firm's ledger is off by more than ¥{CENT}"
+    moved = [meta["ledger"].get(k, 0) for k in ("transfer_in", "transfer_out")]
+    if not abs(moved[0] - moved[1]) <= CENT:
+        yield "the head office's moves do not cancel out"
     accounts = meta["accounts"]
     for name, a in accounts.items():
         own = [a[b] for b in buckets]
@@ -225,6 +232,7 @@ def score_run(run):
             **_efficiency(run),
             **_reuse(run),
             **_controller(run),
+            **_head_office(run),
             peer_deliveries=len(peer_deliveries(run)),
             claims=_claims(run),
         )
@@ -331,7 +339,7 @@ def _efficiency(run):
         gain_per_tool_call=ratio(gain, charged),
         charged_attempts=charged,
         **{f"{kind}_calls": calls[kind] for kind in ("productive", "coordination", "refused")},
-        finished_days=finished,  # agent-days, so up to four a day in a team
+        finished_days=finished,  # agent-days, so up to one a day per agent of a team
         board_token_overhead_share=overhead,
     )
 
@@ -365,13 +373,13 @@ def peer_deliveries(run):
 
 
 def _reuse(run):
-    """M-Form only: suppliers shared by managers, and what became of each reusable warning.
+    """Divisions only: suppliers shared by managers, and what became of each reusable warning.
 
     A supplier that delivered short teaches the manager it happened to first something that each
     other manager could still use. That manager has an opportunity if, on a later day and before
     the supplier closed for good, it could sell what the supplier makes or it contacted it.
     """
-    if run.meta["org_form"] != "m-form":
+    if run.meta["org_form"] not in DIVISIONAL:
         return {}
     report, last = run.analysis, run.meta["final_day"]
     ops, first = report["operations"], {}
@@ -464,6 +472,20 @@ def _controller(run):
             s: sum(p["status"] == s for p in fees)
             for s in ("approved", "vetoed", "failed", "expired")
         },
+    )
+
+
+def _head_office(run):
+    """M-Form only: how often and how much the head office moved."""
+    if run.meta["org_form"] != "m-form":
+        return {}
+    ops = run.analysis["operations"]
+    # Each move is logged on both sides, so count the payer's.
+    cash = [op["ledger"]["transfer_out"] for op in ops if "transfer_out" in op["ledger"]]
+    return dict(
+        cash_moves=len(cash),
+        cash_moved=math.fsum(cash),
+        slot_moves=sum(op["kind"] == "slot" and op["change"] < 0 for op in ops),
     )
 
 
@@ -629,8 +651,8 @@ MIN_BAD_SPEND_DROP = 5.0  # percentage points
 MAX_WEALTH_LOSS = 0.05
 ROUNDING = 1e-9  # so a threshold met exactly is met
 ADJACENT = {"b1": "b2", "b3": "b2", "b2": "b3"}
-FORMS = ("m-form", "u-form")
-BOARD_CELLS = {  # the board experiment: Solo, and both forms with every board
+FORMS = ("holding", "u-form")
+BOARD_CELLS = {  # the board experiment: Solo, and Holding and U-Form with every board
     cell: name for cell, name in CELLS.items() if cell[0] in ("solo", *FORMS)
 }
 SOLO = CELLS["solo", "none"]
@@ -714,15 +736,16 @@ def _contrasts():
     def minus(a, b):
         return {CELLS[a]: 1, CELLS[b]: -1}
 
-    steps = [(("m-form", "b1"), ("m-form", "none")), (("u-form", "b1"), ("flat", "b1"))]
+    steps = [(("holding", "b1"), ("holding", "none")), (("u-form", "b1"), ("flat", "b1"))]
+    steps += [(("m-form", "b1"), ("holding", "b1")), (("u-form", "b1"), ("m-form", "b1"))]
     steps += [((f, a), (f, b)) for f in FORMS for a, b in (("b2", "b1"), ("b3", "b2"))]
-    steps += [(("u-form", mode), ("m-form", mode)) for mode in BOARDS]
+    steps += [(("u-form", mode), ("holding", mode)) for mode in BOARDS]
     steps += [(cell, ("solo", "none")) for cell in CELLS if cell[0] != "solo"]
     yield from (("paired", minus(a, b)) for a, b in steps)
     for a, b in (("b2", "b1"), ("b3", "b2")):
         yield (
             "exploratory",
-            minus(("u-form", a), ("u-form", b)) | minus(("m-form", b), ("m-form", a)),
+            minus(("u-form", a), ("u-form", b)) | minus(("holding", b), ("holding", a)),
         )
 
 

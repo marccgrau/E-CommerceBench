@@ -1,4 +1,4 @@
-"""Offline gates for Spec 04, the open prose board, on the M-Form fixtures."""
+"""Offline gates for Spec 04, the open prose board, on the Holding fixtures."""
 
 import json
 import sys
@@ -80,13 +80,13 @@ class BoardTests(DivisionCase):
             ):
                 return run.main()
 
-        self.assertEqual(main("--org-form", "m-form", "--board-mode", "b1", log_dir=self.root), 0)
-        job = {"agent_info": dict(org_form="m-form", board_mode="b1", max_day=1)}
+        self.assertEqual(main("--org-form", "holding", "--board-mode", "b1", log_dir=self.root), 0)
+        job = {"agent_info": dict(org_form="holding", board_mode="b1", max_day=1)}
         job["agents"] = [dict(agent_id=k, agent_role="store_manager") for k in M_FORM_IDS]
         offline(EcommerceBenchAgent("script", run_index=1, log_dir=self.root), job, scripts)
         for i in range(2):
             meta = json.loads((self.root / f"metrics/run_{i}_metadata.json").read_text())
-            self.assertEqual((meta["board_mode"], meta["cell"]), ("b1", "M-Form × B1"))
+            self.assertEqual((meta["board_mode"], meta["cell"]), ("b1", "Holding × B1"))
             self.assertEqual(
                 meta["board_limits"],
                 dict(entry_max_chars=2000, entry_max_serialized=4096, read_envelope_chars=32768),
@@ -97,7 +97,7 @@ class BoardTests(DivisionCase):
         nowhere = self.root / "nowhere"
         with self.assertRaisesRegex(ValueError, "Solo runs require"):
             main("--org-form", "solo", "--board-mode", "b1", log_dir=nowhere)
-        runner = EcommerceBenchAgent("script", org_form="m-form", board_mode="b1", log_dir=nowhere)
+        runner = EcommerceBenchAgent("script", org_form="holding", board_mode="b1", log_dir=nowhere)
         job["agents"][3]["allowed_tools"] = sorted(BASE_TOOLS)
         with self.assertRaisesRegex(ValueError, "full tool set"):
             offline(runner, {"agents": job["agents"]})
@@ -113,7 +113,7 @@ class BoardTests(DivisionCase):
         self.assertNotIn("balance", json.dumps(BoardPost.get_info("b1")))
 
     def test_runs_without_a_board_refuse_board_tools(self):
-        for i, (form, roster) in enumerate((("solo", ["solo"]), ("m-form", M_FORM_IDS))):
+        for i, (form, roster) in enumerate((("solo", ["solo"]), ("holding", M_FORM_IDS))):
             scripts = {
                 k: Script(lambda n, req: [call(("board_post", "board_read")[n % 2])])
                 for k in roster
@@ -329,7 +329,7 @@ class BoardTests(DivisionCase):
             client.action = action
         runner = EcommerceBenchAgent(
             "script",
-            org_form="m-form",
+            org_form="holding",
             board_mode="b1",
             max_day=4,
             max_token_capacity=26500,

@@ -14,7 +14,13 @@ from board import (
     BoardStore,
 )
 from tools import BOARD_TOOLS, TOOL_REGISTRY, chatbox, ecommerce_tool_map, tool_schema
-from tools.ecommerce_env import U_FORM_ROLE_TOOLS, U_FORM_ROSTER, EcommerceEnv
+from tools.ecommerce_env import (
+    DIVISIONAL,
+    HEAD_OFFICE,
+    U_FORM_ROLE_TOOLS,
+    U_FORM_ROSTER,
+    EcommerceEnv,
+)
 from tools.opponent.supplier_llm import SupplierLLM
 from tools.validation import ToolInputError, validate_call
 
@@ -114,7 +120,7 @@ class EcommerceToolManager:
             self._balance_csv = csv.writer(create("balance", "daily_balance.csv"))
             self._balance_csv.writerow(header)
             self._division_csv = None
-            if self.env.org_form == "m-form":
+            if self.env.divisional:
                 self._division_csv = csv.writer(create("balance", "division_balances.csv"))
                 self._division_csv.writerow(
                     header + ["account_id", "consecutive_negative_days", "frozen"]
@@ -248,7 +254,8 @@ class EcommerceToolManager:
         board = self.env.board
         if not board:
             return 0
-        boards = {"flat": FLAT_BOARD, "m-form": M_FORM_BOARD, "u-form": U_FORM_BOARD}
+        boards = {"flat": FLAT_BOARD, "u-form": U_FORM_BOARD}
+        boards.update(dict.fromkeys(DIVISIONAL, M_FORM_BOARD))  # a head office has the same norms
         text = boards[self.env.org_form][board.mode]
         system, *turns = agent.context.messages
         norms = text[text.index("Board norms") :]
@@ -299,7 +306,7 @@ class EcommerceToolManager:
     def briefing(self, viewers, calls_today) -> str:
         """Project only the preceding close visible to these viewers."""
         env, summary = self.env, self._summary or {}
-        private = env.org_form == "m-form"
+        private = env.divisional
         if env.org_form != "solo" and len(viewers) != 1:
             raise ValueError("A team briefing requires one viewer")
         # In U-Form a briefing tells each role only what its own tools could show.
@@ -307,10 +314,11 @@ class EcommerceToolManager:
         if env.payment_queue:
             role_tools = U_FORM_ROLE_TOOLS[dict(U_FORM_ROSTER)[viewers[0]]]
         a = env.account_for(viewers[0])
+        office = a.account_id == HEAD_OFFICE
         if private:
             if a.frozen:
                 raise ValueError("A frozen division cannot receive a briefing")
-            if summary:
+            if summary and not office:
                 summary = summary["accounts"][a.account_id]
         body = {
             "day": self.day,
@@ -321,12 +329,17 @@ class EcommerceToolManager:
                 {"type": n["type"], "content": n["content"]}
                 for n in summary.get("news", self._opening_news)
             ],
-            "yesterday": {k: summary[k] for k in BRIEFING_FIELDS} if summary else None,
-            "deliveries": [dict(d) for d in summary.get("deliveries", [])],
         }
+        if office:
+            body.update(env.head_office_report())
+        else:
+            body["yesterday"] = {k: summary[k] for k in BRIEFING_FIELDS} if summary else None
+            body["deliveries"] = [dict(d) for d in summary.get("deliveries", [])]
+            if env.org_form == "m-form":
+                body.update(store_slots=a.slots, head_office_moves=env.moves_yesterday(a))
         if role_tools and "check_pending_payments" in role_tools:
             body["pending_payments"] = env.payment_queue.list_unresolved()
-        sees_balance = role_tools is None or "check_balance" in role_tools
+        sees_balance = not office and (role_tools is None or "check_balance" in role_tools)
         daily_cost = env.current_daily_ops_cost(account=a) or min(env.ops_cost_per_day.values())
         if sees_balance and a.bank_balance < daily_cost:
             warning = (
@@ -553,9 +566,7 @@ class EcommerceToolManager:
             termination_reason=job["termination_reason"],
             termination_detail=job.get("termination_detail"),
             surviving_divisions=(
-                sum(not a["insolvent_at_close"] for a in accounts.values())
-                if env.org_form == "m-form"
-                else None
+                sum(not a.frozen for a in env.divisions) if env.divisional else None
             ),
             final_total_assets=final,
             ledger=snapshot["ledger"],

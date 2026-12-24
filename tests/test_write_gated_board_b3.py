@@ -134,7 +134,7 @@ class WriteGateTests(TypedBoardCase):
     # T1
     def test_launch_and_parity_with_b2(self):
         for form, cell, norms in zip(
-            FORMS, ("M-Form × B3", "U-Form × B3"), (M_FORM_BOARD, U_FORM_BOARD)
+            FORMS, ("Holding × B3", "U-Form × B3"), (M_FORM_BOARD, U_FORM_BOARD)
         ):
             offered = {}
             for mode in ("b2", "b3"):
@@ -213,11 +213,11 @@ class WriteGateTests(TypedBoardCase):
                         else:
                             self.refuse(code, **dict(claim, payload=payload))
                     changed.add(name)
-            absent = {"pending_id"} if form == "m-form" else set()  # it has no payment queue
+            absent = {"pending_id"} if form == "holding" else set()  # it has no payment queue
             self.assertEqual(changed, {*wrong, "value"} - absent)
 
     def test_the_first_flaw_is_the_one_reported(self):
-        self.true_claims("m-form", "b3")
+        self.true_claims("holding", "b3")
         receipt = self.observed("receipt", A)
         quote, late = self.observed("quote", A), dict(temporal="historical", as_of_day=1)
         price = dict(FACT, value=80.0, temporal="historical", as_of_day=2)
@@ -386,7 +386,7 @@ class WriteGateTests(TypedBoardCase):
 
     # T5
     def test_foreign_and_unobserved_evidence(self):
-        env = self.make("m-form", npc=lambda messages: "Just for you: ¥80.00 each.")
+        env = self.make("holding", npc=lambda messages: "Just for you: ¥80.00 each.")
         get = self.manager.registry.get
         own, balance_id = self.balance_fact()
         self.assertIn("80.00", self.bid(key=A, price=1)["supplier_reply"])
@@ -452,7 +452,7 @@ class WriteGateTests(TypedBoardCase):
             self.assertEqual(self.env.memos, {self.buyer: {"plan": "buy"}})
 
     def test_a_draft_stays_within_its_limit(self):
-        self.make("m-form")
+        self.make("holding")
         uid = "a" * 3700 + "@wholesale.com"
         result = self.post(A, "fact", dict(FACT, supplier=uid))
         self.assertEqual((result["code"], result["stashed"]), ("provenance_missing", True))
@@ -465,7 +465,7 @@ class WriteGateTests(TypedBoardCase):
 
     # T7
     def test_a_full_memory_gives_up_its_oldest_note(self):
-        self.make("m-form")
+        self.make("holding")
         for key in (A, B):
             for i in range(1, 21):
                 self.memo(key, "add", title=f"m_{i:02d}", content=key)
@@ -494,7 +494,7 @@ class WriteGateTests(TypedBoardCase):
 
     # T8
     def test_the_draft_title_is_reserved(self):
-        self.make("m-form")
+        self.make("holding")
         note = dict(title=AUTO_DRAFT_SLOT_TITLE, content="mine")
         for drafts in (0, 1):
             before = json.dumps(self.env.memos.get(A, {}))
@@ -505,12 +505,12 @@ class WriteGateTests(TypedBoardCase):
             self.refuse("provenance_missing", A, "fail", FAIL)
         self.assertIn(AUTO_DRAFT_SLOT_TITLE, self.memo(A, "list")["memos"])
         self.assertTrue(self.memo(A, "delete", title=AUTO_DRAFT_SLOT_TITLE)["success"])
-        for form, mode in (("solo", "none"), ("m-form", "b2")):  # an ordinary title elsewhere
+        for form, mode in (("solo", "none"), ("holding", "b2")):  # an ordinary title elsewhere
             self.make(form, mode)
             self.assertTrue(self.memo(next(iter(self.agents)), "add", **note)["success"])
 
     def test_the_last_call_of_the_day_still_stashes(self):
-        self.make("m-form")
+        self.make("holding")
         agent = self.agents[A]
         agent.slots_left = 5
         get = call("operate_memory", dict(action="get", title=AUTO_DRAFT_SLOT_TITLE))
@@ -568,7 +568,7 @@ class WriteGateTests(TypedBoardCase):
         scripts[A].action = manager
         runner = EcommerceBenchAgent(
             "script",
-            org_form="m-form",
+            org_form="holding",
             board_mode="b3",
             max_day=8,
             max_token_capacity=60000,
@@ -642,7 +642,7 @@ class WriteGateTests(TypedBoardCase):
 
     # T11
     def test_m_form_episode_keeps_the_ledger(self):
-        env = self.make("m-form", days=15)
+        env = self.make("holding", days=15)
         keep_shop = self.shopkeeper([call("board_read"), typed("decision", DECISION)])
         short = []
 

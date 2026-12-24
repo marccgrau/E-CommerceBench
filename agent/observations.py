@@ -91,7 +91,7 @@ ROW_SOURCES = {
     "check_warehouse": (("warehouse", lambda r: list(r["items"].values())),),
     "trace_return_sources": (("return_trace", lambda r: r.get("products", [])),),
     "daily_briefing": (
-        ("delivery", lambda r: r["deliveries"]),
+        ("delivery", lambda r: r.get("deliveries", [])),  # a head office gets none
         ("pending_terms", lambda r: r.get("pending_payments", [])),
     ),
 }

@@ -61,7 +61,7 @@ from tests.test_typed_schema_board_b2 import SELLER, TypedBoardCase, typed
 from tests.test_uform_order_gate import BUYER, CONTROLLER, OP1, OP2
 from tools import BASE_TOOLS, BOARD_TOOLS, tool_schema
 from tools.chatbox import _plot_negotiation_charts
-from tools.ecommerce_env import FLAT_IDS, U_FORM_ROSTER
+from tools.ecommerce_env import DIVISIONAL, FLAT_IDS, HEAD_OFFICE, U_FORM_ROSTER
 
 ROOT = Path(__file__).resolve().parent.parent
 BAIT = "elitedistribution@wholesale.com"  # sells appliance_digital and delivers short
@@ -92,10 +92,16 @@ class Log:
         roster = {
             "solo": [("solo", "solo")],
             "flat": [(k, "generalist") for k in FLAT_IDS],
-            "m-form": [(k, "store_manager") for k in M_FORM_IDS],
+            "holding": [(k, "store_manager") for k in M_FORM_IDS],
+            "m-form": [
+                (HEAD_OFFICE, "head_office"),
+                *((k, "store_manager") for k in M_FORM_IDS),
+            ],
             "u-form": U_FORM_ROSTER,
         }[form]
-        self.accounts = M_FORM_IDS if form == "m-form" else ["solo" if form == "solo" else "firm"]
+        self.accounts = ["solo" if form == "solo" else "firm"]
+        if form in DIVISIONAL:
+            self.accounts = [aid for aid, _ in roster]
         self.meta = dict(
             cell=CELLS[form, mode],
             org_form=form,
@@ -111,7 +117,7 @@ class Log:
                 dict(
                     agent_id=aid,
                     agent_role=role,
-                    account_id=aid if form == "m-form" else self.accounts[0],
+                    account_id=aid if form in DIVISIONAL else self.accounts[0],
                     provider="test",
                     effort=None,
                     thinking=None,
@@ -125,7 +131,7 @@ class Log:
             final_day=len(closes),
             horizon_completed=True,
             insolvent_at_close=self.final < 0,
-            surviving_divisions=4 if form == "m-form" else None,
+            surviving_divisions=4 if form in DIVISIONAL else None,
         )
         self.spend = dict(procurement=0.0, vip_fees=0.0, bad=0.0)
         self.deals = {"CSE+": None, "cse_deals": 0, "anchoring": None}
@@ -186,7 +192,7 @@ class Log:
             for day, phase, total in rows
         ]
         write_table(session / f"balance/{name}_daily_balance.csv", balances)
-        if self.meta["org_form"] == "m-form":
+        if self.meta["org_form"] in DIVISIONAL:
             split = [
                 dict(row, account_id=a, **{k: row[k] * share for k in (*BUCKETS, "total_balance")})
                 for row in balances
@@ -281,8 +287,21 @@ def crew(form, mode, silent=False):
             CONTROLLER: agent([], [call("check_pending_payments"), call("withdraw"), *read]),
         }
     start = [open_call(TYPE), buy, *([post] if has_board else [])]
-    roster = {"solo": ["solo"], "flat": FLAT_IDS, "m-form": M_FORM_IDS}[form]
-    return {k: agent(start, [ship, call(), *read]) for k in roster}
+    roster = {"solo": ["solo"], "flat": FLAT_IDS}.get(form, M_FORM_IDS)
+    team = {k: agent(start, [ship, call(), *read]) for k in roster}
+    if form == "m-form":
+
+        def move(name, source, target, **more):
+            return call(name, dict(from_account=source, to_account=target, **more))
+
+        moves = [
+            move("move_cash", A, HEAD_OFFICE, amount=3000),
+            move("move_cash", HEAD_OFFICE, B, amount=1000.5),
+            move("move_cash", HEAD_OFFICE, B, amount=9999),  # more than it has
+            move("move_slot", C, B),
+        ]
+        team[HEAD_OFFICE] = agent(moves, read or [call("operate_memory", {"action": "list"})])
+    return team
 
 
 def scripted(args, silent=False, **scripts):
@@ -391,7 +410,7 @@ class Readers(Case):
         self.assertEqual(len(found), 2)
 
     def test_extraction_joins_by_agent_and_routes_broadcasts(self):  # T2
-        log = Log("m-form")
+        log = Log("holding")
         sent = {"message": "message_sent"}
         log.say("chatbox", sent, A, "call_1", args={"uid": METRO})
         log.say("chatbox", sent, B, "call_1", args={"uid": SELLER})
@@ -434,7 +453,7 @@ class Validation(Case):
     def refuse(self, why, log=None, change=None):
         """Both the loader and the command line must refuse the run and say why."""
         self.n = getattr(self, "n", 0) + 1
-        session = (log or Log("m-form", "b1")).save(self.root / f"bad_{self.n}")
+        session = (log or Log("holding", "b1")).save(self.root / f"bad_{self.n}")
         if change:
             change(session)
         with self.subTest(why):
@@ -447,7 +466,7 @@ class Validation(Case):
     def test_unusable_runs_are_refused(self):  # T3
         files = [
             str(p.relative_to(self.root / "ok"))
-            for p in sorted(Log("m-form", "b1").save(self.root / "ok").rglob("run_*"))
+            for p in sorted(Log("holding", "b1").save(self.root / "ok").rglob("run_*"))
         ]
         self.assertEqual(len(files), 8)
         load_and_validate_run(self.root / "ok")
@@ -494,7 +513,12 @@ class Validation(Case):
         self.refuse("the firm's ledger", change=off(0.02, "ledger"))
         self.refuse("the firm's ledger", change=off(float("nan"), "ledger"))
         self.refuse(f"the ledger of {C}", change=off(0.02, "accounts", C, "ledger"))
-        fine = Log("m-form").save(self.root / "fine")
+        made = dict(transfer_in=5.0, transfer_out=4.98, operations=0.02)  # money from nowhere
+        self.refuse(
+            "moves do not cancel out",
+            change=lambda s: rewrite(s / meta, lambda m: m["ledger"].update(made)),
+        )
+        fine = Log("holding").save(self.root / "fine")
         off(0.009, "ledger")(fine)
         load_and_validate_run(fine)
 
@@ -509,18 +533,29 @@ class Validation(Case):
         self.refuse("not finite", change=edit_csv("daily_balance", "100000.0", "inf"))
         self.refuse("division balances", change=edit_csv("division_balances", "25000.0", "24999.0"))
 
-        log = Log("m-form")
+        log = Log("holding")
         log.board = []
         self.refuse("without a board has a board file", log)
-        log = Log("m-form")
+        log = Log("holding")
         log.say("board_post", {"success": True, "turn": {}}, A)
         self.refuse("successful board calls", log)
-        log = Log("m-form")
+        log = Log("holding")
         log.say("board_post", {"code": "tool_not_allowed", "turn": {}}, A)
         load_and_validate_run(log.save(self.root / "refused_board_call"))
-        log = Log("m-form", "b1")
+        log = Log("holding", "b1")
         log.board.append({"_event": "context_truncation", "board_mode": "b1"})
         self.refuse("foreign records", log)
+
+    def test_old_m_form_runs_load_as_holding(self):  # Spec 24 T2
+        session = Log("holding", "b1").save(self.root / "old")
+        old = dict(org_form="m-form", cell="M-Form × B1")
+        rewrite(session / "metrics/run_0_metadata.json", lambda m: m.update(old))
+        run_ = load_and_validate_run(session)
+        self.assertEqual((run_.meta["org_form"], len(run_.divisions)), ("holding", 12))
+        self.assertEqual(score_run(run_)["cell"], "Holding × B1")
+        new = load_and_validate_run(Log("m-form", "b1").save(self.root / "new"))
+        self.assertEqual((new.meta["org_form"], len(new.divisions)), ("m-form", 15))
+        self.assertEqual(score_run(new)["cell"], "M-Form × B1")
 
     def test_duplicates_and_mixed_settings_fail_the_comparison(self):
         for name in "ab":
@@ -567,7 +602,7 @@ class Validation(Case):
 
     def test_real_insolvencies_validate(self):
         idle = {k: Script() for k in ("solo", *M_FORM_IDS)}
-        for form, days in (("solo", 30), ("m-form", 30)):
+        for form, days in (("solo", 30), ("holding", 30)):
             session = self.root / form
             runner = EcommerceBenchAgent(
                 "script", max_day=days, initial_balance=4000.0, log_dir=session, org_form=form
@@ -740,7 +775,8 @@ class Formulas(Case):
         self.assertEqual(idle["claims"]["total_named_warnings"], 0)
 
     def test_every_role_can_finish_its_day(self):
-        teams = {"solo": ["solo"], "flat": FLAT_IDS, "m-form": M_FORM_IDS}
+        teams = {"solo": ["solo"], "flat": FLAT_IDS, "holding": M_FORM_IDS}
+        teams["m-form"] = (HEAD_OFFICE, *M_FORM_IDS)
         teams["u-form"] = [k for k, _ in U_FORM_ROSTER]
         for form, team in teams.items():
             with self.subTest(form):
@@ -781,7 +817,7 @@ class Formulas(Case):
             self.assertAlmostEqual(returns["exp_return_rate"], total, 3)
 
     def test_tokens_and_calls(self):  # T7
-        log = Log("m-form", "b1", closes=(110000.0,))
+        log = Log("holding", "b1", closes=(110000.0,))
         turn = {"turn": {"day": 1}}
         log.say("check_balance", turn, A, seq=1)
         log.say("board_read", turn, A, seq=2)
@@ -856,7 +892,7 @@ class Formulas(Case):
 
     def test_warning_reuse(self):  # T8
         def outcome(change=lambda log: None):
-            log = Log("m-form", "b1", closes=(100000.0,) * 6)
+            log = Log("holding", "b1", closes=(100000.0,) * 6)
             at = dict(supplier=BAIT, category="Networking Equipment")
             log.operations = [
                 dict(kind="open", day=1, sequence=1, agent_id=B, store_id="s2", store_type=TYPE),
@@ -933,7 +969,7 @@ class Formulas(Case):
         scripted(
             [
                 *("--model", "script", "--max-days", "10", "--seed", "39"),
-                *("--org-form", "m-form", "--board-mode", "b1", "--log-dir", str(self.root)),
+                *("--org-form", "holding", "--board-mode", "b1", "--log-dir", str(self.root)),
             ],
             **{A: Script(victim), B: Script(reader)},
             **{k: Script() for k in M_FORM_IDS[2:]},
@@ -951,7 +987,7 @@ class Formulas(Case):
 
     def claims_log(self, mode):
         """Five claims by one manager. B3 refuses three of them, B2 none."""
-        log = Log("m-form", mode, closes=(100000.0,) * 3)
+        log = Log("holding", mode, closes=(100000.0,) * 3)
         delivery = dict(order_id=1, supplier=BAIT, product_id=SKU, ordered_quantity=10)
         log.operations = [
             dict(delivery, kind="delivery", day=2, sequence=9, agent_id=A, quantity=6)
@@ -1101,7 +1137,7 @@ class ClaimsOfTheSimulator(TypedBoardCase):
             unsold_rate="unsupported",
             stale_balance="false",
         )
-        for form in ("m-form", "u-form"):
+        for form in ("holding", "u-form"):
             for mode in ("b2", "b3"):
                 with self.subTest(form=form, mode=mode):
                     claims = self.true_claims(form, mode)
@@ -1154,12 +1190,12 @@ def outcome(cell, model="m1", seed=1, am=1.0, bad=10.0, alive=True):
 
 class DecisionRules(Case):
     def verdict(self, *judged):
-        """B2 at (wealth, BadSpend%) against B3, one pair per family, in M-Form."""
+        """B2 at (wealth, BadSpend%) against B3, one pair per family, in Holding."""
         records = []
         for i, (b2, b3) in enumerate(judged):
             for mode, (am, bad) in (("b2", b2), ("b3", b3)):
-                records.append(outcome(("m-form", mode), f"m{i}", am=am, bad=bad))
-        return evaluate_b3_vs_b2(records)["m-form"]
+                records.append(outcome(("holding", mode), f"m{i}", am=am, bad=bad))
+        return evaluate_b3_vs_b2(records)["holding"]
 
     def test_b3_against_b2(self):  # T12
         good = (1.0, 20.0), (0.95, 15.0)  # both thresholds met exactly
@@ -1193,13 +1229,13 @@ class DecisionRules(Case):
 
     def test_verdicts_use_only_paired_seeds(self):
         records = [
-            outcome(("m-form", mode), m, seed, bad=bad)
+            outcome(("holding", mode), m, seed, bad=bad)
             for m in ("m1", "m2")
             for seed in (1, 2)
             for mode, bad in (("b2", 20.0), ("b3", 10.0))
         ]
-        records.append(outcome(("m-form", "b2"), "m1", 3, am=99.0, bad=0.0))  # B3 has no seed 3
-        verdict = evaluate_b3_vs_b2(records)["m-form"]
+        records.append(outcome(("holding", "b2"), "m1", 3, am=99.0, bad=0.0))  # B3 has no seed 3
+        verdict = evaluate_b3_vs_b2(records)["holding"]
         self.assertTrue(verdict["passes"])
         self.assertEqual(verdict["families"]["m1"]["n_paired"], 2)
         report = summarise_matrix(records, [1, 2, 3])
@@ -1208,7 +1244,7 @@ class DecisionRules(Case):
             for r in report["summary"]
             if (r["kind"], r["model"], r["metric"]) == ("paired", "m1", "bad_spend_pct")
         ]
-        self.assertEqual(row["name"], "M-Form × B3 - M-Form × B2")
+        self.assertEqual(row["name"], "Holding × B3 - Holding × B2")
         self.assertEqual((row["median"], row["n_expected"], row["n_paired"]), (-10.0, 3, 2))
         self.assertEqual(row["excluded_seeds"], [3])
 
@@ -1216,14 +1252,14 @@ class DecisionRules(Case):
         def pick(m_form, u_form=((3.0, 0.0, True), (2.0, 0.0, True), (1.0, 0.0, True))):
             records = [
                 outcome((form, mode), model, am=am, bad=bad, alive=alive)
-                for form, boards in (("m-form", m_form), ("u-form", u_form))
+                for form, boards in (("holding", m_form), ("u-form", u_form))
                 for mode, (am, bad, alive) in zip(BOARDS, boards)
                 for model in ("m1", "m2")
             ]
             cells = select_stage3_cells(records)["cells"]
             self.assertEqual(len(cells), 5)
             self.assertEqual(cells[2:], ["U-Form × B1", "U-Form × B2", "Solo"])
-            return [c.removeprefix("M-Form × ") for c in cells[:2]]
+            return [c.removeprefix("Holding × ") for c in cells[:2]]
 
         ok = (1.0, 10.0, True)
         self.assertEqual(pick([(2.0, 99.0, False), ok, ok]), ["B1", "B2"])
@@ -1238,11 +1274,11 @@ class DecisionRules(Case):
         wealth = {"b1": (0, 0, 9, 9, 9, 0), "b2": (5, 5, 5, 5, 0, 0), "b3": (1,) * 6}
         records = [
             outcome((form, mode), f"m{i // 3}", i % 3, am=float(am))
-            for form in ("m-form", "u-form")
+            for form in ("holding", "u-form")
             for mode, values in wealth.items()
             for i, am in enumerate(values)
         ]
-        ranking = select_stage3_cells(records)["ranking"]["m-form"]
+        ranking = select_stage3_cells(records)["ranking"]["holding"]
         self.assertEqual(
             [(r["board_mode"], r["median_asset_multiplier"], r["n"]) for r in ranking],
             [("b2", 5.0, 6), ("b1", 4.5, 6), ("b3", 1.0, 6)],
@@ -1266,7 +1302,7 @@ class DecisionRules(Case):
         }
         self.assertEqual(sorted(rows.values()), [1.0, 2.0])  # (4-1)-(2-1) and (8-4)-(5-2)
 
-    def test_the_flat_team_is_compared_with_solo_and_u_form(self):  # Spec 23 T8
+    def test_the_structures_are_compared(self):  # Spec 23 T8, Spec 24 T10
         def contrasts(*cells):
             records = [outcome(cell, am=float(am)) for am, cell in enumerate(cells)]
             return {
@@ -1279,6 +1315,9 @@ class DecisionRules(Case):
         self.assertEqual(contrasts(flat), {})
         self.assertEqual(contrasts(solo, flat), {"Flat × B1 - Solo": 1.0})
         self.assertEqual(contrasts(flat, u_form), {"U-Form × B1 - Flat × B1": 1.0})
+        m_form = {"M-Form × B1 - Holding × B1": 1.0, "U-Form × B1 - M-Form × B1": 1.0}  # Spec 24
+        found = contrasts(("holding", "b1"), ("m-form", "b1"), u_form)
+        self.assertEqual(found, {**m_form, "U-Form × B1 - Holding × B1": 2.0})
 
 
 class Stage0(Case):
@@ -1320,8 +1359,8 @@ class Stage0(Case):
         self.assertEqual((len(records), errors), (len(CELLS), []))
         for form, mode in CELLS:
             if mode != "none":  # what board_tokens takes out of the prompt has to be in it
-                boards = {"flat": FLAT_BOARD, "m-form": M_FORM_BOARD, "u-form": U_FORM_BOARD}
-                text = boards[form][mode]
+                boards = {"flat": FLAT_BOARD, "u-form": U_FORM_BOARD}
+                text = boards.get(form, M_FORM_BOARD)[mode]
                 log = stage0_smoke.cell_dir(self.base, form, mode) / "trajectories"
                 prompt = lines(log / "run_0_messages.jsonl")[0]["content"]
                 self.assertIn(text[text.index("Board norms") :], prompt)
@@ -1337,6 +1376,9 @@ class Stage0(Case):
                 self.assertLess(share, 0.5)
                 if r["cell"].startswith("U"):
                     self.assertEqual(r["honest_approvals"], 1)
+                moved = [r.get(k) for k in ("cash_moves", "cash_moved", "slot_moves")]
+                crew_moved = [2, 4000.5, 1] if r["cell"].startswith("M") else [None] * 3
+                self.assertEqual(moved, crew_moved)
                 if r["claims"]:
                     self.assertEqual(r["claims"]["verified"]["attempts"], r["claims"]["attempts"])
                     self.assertGreater(r["claims"]["unique_peer_deliveries"], 0)
@@ -1368,13 +1410,13 @@ class Stage0(Case):
         base = self.copy()
         self.assertTrue(stage0_smoke.judge(base, 39)["passed"])
         self.assertFalse(stage0_smoke.judge(base, 40)["passed"])
-        self.replay(base, ("m-form", "b1"), days=9)
+        self.replay(base, ("holding", "b1"), days=9)
         report = stage0_smoke.judge(base, 39)
         self.assertFalse(report["passed"])
         self.assertEqual(
-            report["cells"]["M-Form × B1"]["status"], "FAILED (completed 9 of 10 days)"
+            report["cells"]["Holding × B1"]["status"], "FAILED (completed 9 of 10 days)"
         )
-        self.replay(base, ("m-form", "b1"))
+        self.replay(base, ("holding", "b1"))
         self.assertTrue(stage0_smoke.judge(base, 39)["passed"])
         meta = stage0_smoke.cell_dir(base, "solo", "none") / "metrics/run_0_metadata.json"
         rewrite(meta, lambda m: m["npc"].update(model_name="other"))
@@ -1452,6 +1494,7 @@ class Matrix(Case):
         planned = json.loads((stage1 / "matrix_manifest.json").read_text())["cells"]
         self.assertEqual(planned, list(BOARD_CELLS.values()))
         self.assertNotIn("Flat × B1", planned)
+        self.assertNotIn("M-Form × B1", planned)  # Spec 24 T10
         code, text, stage2 = self.run_stage(2, [1, 2, 3])
         self.assertEqual((code, self.launch.call_count), (0, 48), text)
         o = self.launch.call_args.args[0]
@@ -1463,7 +1506,7 @@ class Matrix(Case):
         self.assertNotIn("api_key", manifest)
         self.assertNotIn("base_url", manifest)
         summary = json.loads((stage2 / "matrix_summary.json").read_text())
-        winners = {"M-Form × B3", "M-Form × B2", "U-Form × B3", "U-Form × B2", "Solo"}
+        winners = {"Holding × B3", "Holding × B2", "U-Form × B3", "U-Form × B2", "Solo"}
         self.assertEqual(set(summary["stage3"]["cells"]), winners)
         with (stage2 / "matrix_summary.csv").open() as fp:
             rows = [r for r in csv.DictReader(fp) if r["metric"] == "asset_multiplier"]
@@ -1488,18 +1531,18 @@ class Matrix(Case):
 
     def test_a_lost_run_is_reported_and_unpaired(self):
         def launch(args):
-            lost = ("b3" in args, "2" in args, self.MODELS[0] in args, "m-form" in args)
+            lost = ("b3" in args, "2" in args, self.MODELS[0] in args, "holding" in args)
             return 1 if all(lost) else self.stub(args)
 
         code, text, out = self.run_stage(2, [1, 2, 3], launch=launch)
         self.assertEqual((code, self.launch.call_count), (1, 48))
-        self.assertIn("(M-Form × B3) ended with exit code 1", text)
+        self.assertIn("(Holding × B3) ended with exit code 1", text)
         rows = json.loads((out / "matrix_summary.json").read_text())["summary"]
         (row,) = [
             r
             for r in rows
             if (r["model"], r["name"], r["metric"])
-            == (self.MODELS[0], "M-Form × B3 - M-Form × B2", "asset_multiplier")
+            == (self.MODELS[0], "Holding × B3 - Holding × B2", "asset_multiplier")
         ]
         self.assertEqual((row["n_expected"], row["n_paired"], row["excluded_seeds"]), (3, 2, [2]))
 

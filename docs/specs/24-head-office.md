@@ -31,6 +31,7 @@ Implementation specification for [Issue #24](https://github.com/marccgrau/E-Comm
 | `agent/prompts.py:78–165` | Role texts (Section 3.6) |
 | `agent/ecommerce_agent.py:32, 104–200, 251–256` | Roster of five, form names, board check |
 | `agent/ecommerce_tool_manager.py:117, 251, 299–345, 556` | Briefings (Section 3.5), division file, `surviving_divisions` |
+| `agent/observations.py:94`, `run.py:127` | A briefing without `deliveries`, the help text of `--board-mode` |
 | `evaluation/metrics.py:25–33, 128, 156, 373, 631, 713–721` | Names, old runs, ledger, diagnostics, contrasts (Section 3.7) |
 | `README.md:447–560`, `docs/specs/README.md` | New names, the head office, and which old name means what |
 | `tests/test_head_office.py` | **New.** Section 6. Add it to `SUITE` in `evaluation/stage0_smoke.py:39` |
@@ -85,9 +86,9 @@ Both take `from_account` and `to_account`, each one of the five agent IDs. `move
             return {"success": False, "error": error}
         if amount <= 0:
             return {"success": False, "error": "The amount must be more than 0."}
-        if amount - a.bank_balance > 0.005:  # what is shown is rounded, as in withdraw
-            return {"success": False, "error": f"{source} has ¥{a.bank_balance:.2f} in its bank."}
         moved = min(amount, a.bank_balance)
+        if amount - moved > 0.005 or moved <= 0:  # what is shown is rounded, as in withdraw
+            return {"success": False, "error": f"{source} has ¥{a.bank_balance:.2f} in its bank."}
         for account, sign, entry in ((a, -1, "transfer_out"), (b, 1, "transfer_in")):
             account.bank_balance += sign * moved
             account._ledger[entry] = account._ledger.get(entry, 0.0) + moved
@@ -102,7 +103,7 @@ Both take `from_account` and `to_account`, each one of the five agent IDs. `move
 - Only the bank can be moved, not the wallet or the escrow.
 - `record_operation` gets `by_caller=False`. When it is true, the entry keeps the given account but names the calling agent and the current action day.
 
-**Slots and open stores.** Moving a slot never closes a store. A division with more open stores than slots keeps them until its manager closes one, and it cannot open another. The firm's limit of four open stores already stops the receiver from opening until then. The result of `move_slot` says so when it applies. The head office decides on resources, and the managers decide on operations.
+**Slots and open stores.** Moving a slot never closes a store. A division with more open stores than slots keeps them until its manager closes one, and it cannot open another. Such a store still counts toward the firm's limit of four open stores. If all four are open, the receiver has to wait until one closes. If another division has no store open, the receiver can open one at once, and that division has to wait. The result of `move_slot` says when the giver has more open stores than slots. The head office decides on resources, and the managers decide on operations.
 
 In the M-Form, `open_store` explains the refusal: `Your division has {slots} store slots and {open} open stores.` The note in `market_search` names the number of slots as well. The holding keeps both of its texts.
 
@@ -174,7 +175,7 @@ You have four calls per day. Unused calls expire. Your 20 memos are private.
 3. **Only the head office can move anything.** The managers do not have the tools, and a call gets `tool_not_allowed`.
 4. **Managers keep their autonomy.** The head office cannot see quotes, prices or memos, and it cannot trigger an operation.
 5. **Moves are visible.** The giver and the receiver see them in their next briefing. The head office can explain them on the board but does not have to.
-6. **The holding behaves exactly as today's `m-form`**, apart from its name and the changed words in `_B1_NORMS`, which U-Form shares.
+6. **The holding behaves exactly as today's `m-form`**, apart from its name and the changed words in `_B1_NORMS`, which Flat and U-Form share.
 
 ## 5. Acceptance Criteria Traceability
 
