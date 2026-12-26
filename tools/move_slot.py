@@ -1,5 +1,5 @@
 from .base_ecommerce_tool import EcommerceBaseTool, register_tool
-from .move_cash import ACCOUNTS
+from .ecommerce_env import M_FORM_IDS
 
 
 @register_tool("move_slot")
@@ -15,22 +15,22 @@ class MoveSlot(EcommerceBaseTool):
             "function": {
                 "name": "move_slot",
                 "description": (
-                    "Move ONE store slot at once: between two divisions, or between a division and "
-                    "yourself (head_office), where it stays unused. No store closes. A division "
-                    "with more open stores than slots keeps them until its manager closes one, and "
-                    "it cannot open another. A division that has shut down can give but not receive."
+                    "Move ONE store slot at once from one division to another. No store closes. A "
+                    "division with more open stores than slots keeps them until its manager closes "
+                    "one, and it cannot open another. A division that has shut down can give but "
+                    "not receive."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "from_account": {
                             "type": "string",
-                            "enum": ACCOUNTS,
+                            "enum": list(M_FORM_IDS),
                             "description": "Who gives the slot.",
                         },
                         "to_account": {
                             "type": "string",
-                            "enum": ACCOUNTS,
+                            "enum": list(M_FORM_IDS),
                             "description": "Who receives the slot.",
                         },
                     },

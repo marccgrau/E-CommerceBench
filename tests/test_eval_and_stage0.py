@@ -295,9 +295,9 @@ def crew(form, mode, silent=False):
             return call(name, dict(from_account=source, to_account=target, **more))
 
         moves = [
-            move("move_cash", A, HEAD_OFFICE, amount=3000),
-            move("move_cash", HEAD_OFFICE, B, amount=1000.5),
-            move("move_cash", HEAD_OFFICE, B, amount=9999),  # more than it has
+            move("move_cash", A, C, amount=3000),
+            move("move_cash", C, B, amount=1000.5),
+            move("move_cash", C, B, amount=99999),  # more than it has
             move("move_slot", C, B),
         ]
         team[HEAD_OFFICE] = agent(moves, read or [call("operate_memory", {"action": "list"})])

@@ -216,7 +216,7 @@ class EcommerceEnv:
         self.org_form = org_form
         keys = M_FORM_IDS if self.divisional else ("firm",)
         self.accounts = {key: Account(key, initial_balance / len(keys)) for key in keys}
-        if org_form == "m-form":
+        if org_form == "m-form":  # its head office needs an account to act, but holds nothing
             self.accounts = {HEAD_OFFICE: Account(HEAD_OFFICE, 0.0, slots=0), **self.accounts}
         self.rng = random.Random(seed)
         self.seed = seed
@@ -378,7 +378,7 @@ class EcommerceEnv:
 
     @property
     def divisions(self):
-        """The accounts that do business, so all but the reserve of a head office."""
+        """The accounts that do business, so all but the empty one of a head office."""
         return [a for a in self.accounts.values() if a.account_id != HEAD_OFFICE]
 
     def account_for(self, agent_id):
@@ -1494,10 +1494,7 @@ class EcommerceEnv:
                 open_stores=[s.store_type for s in self._open_stores(a)],
                 negative_days=a.consecutive_negative_days,
             )
-        office = self.accounts[HEAD_OFFICE]
-        return dict(
-            reserve=round(office.bank_balance, 2), store_slots=office.slots, divisions=divisions
-        )
+        return dict(divisions=divisions)
 
     # ================================================================
     # Return-source attribution

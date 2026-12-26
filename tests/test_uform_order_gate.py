@@ -279,6 +279,24 @@ class OrderGateTests(OrderGateCase):
             events, ["post_admitted", "post_rejected", "post_rejected", "post_admitted"]
         )
 
+    def test_every_briefing_counts_the_posts(self):
+        for form in ("flat", "holding", "m-form", "u-form"):
+            with self.subTest(form):
+                self.make(form, board_mode="b1")
+                first, second, *_ = self.agents
+                self.assertEqual(self.briefing(first)["board"], dict(unread_posts=0, total_posts=0))
+                for key in (first, first, second):
+                    self.act(key, "board_post", content="update")
+                self.advance()
+                # Own posts are never unread, but they are part of the total.
+                self.assertEqual(self.briefing(first)["board"], dict(unread_posts=1, total_posts=3))
+                for args, unread in ((dict(mode="history"), 2), ({}, 0)):
+                    self.act(second, "board_read", **args)
+                    board = dict(unread_posts=unread, total_posts=3)
+                    self.assertEqual(self.briefing(second)["board"], board)
+        self.make("solo")
+        self.assertNotIn("board", self.briefing("solo"))
+
     def test_briefings_follow_the_role(self):
         env = self.make()
         self.bid()

@@ -492,6 +492,8 @@ shared append-only board of prose posts up to 2,000 characters. `board_read`
 returns the teammates' posts an agent has not seen yet, or only the newest ones
 that fit in 32,768 characters plus the ID range it left out. A `history` lookup
 reaches those without moving the read cursor. Posts and reads use daily calls.
+Each START OF DAY message shows how many teammates' posts are unread and how many
+posts the board has in total, own ones included. This holds for every board.
 `trajectories/run_<i>_board.jsonl` records every post, delivery, omission and
 rejection.
 
@@ -505,12 +507,11 @@ consecutive negative bank closes end the run for all four. Flat runs only with
 [M-Form × B1](docs/specs/24-head-office.md) is Holding × B1 with a head office as
 fifth agent, so each agent has four calls per day. The head office does not run
 stores. Its report each morning shows the cash, stock, goods on order, result and
-stores of every division. With `move_cash` it moves bank money between the
-divisions and its own reserve, which starts at ¥0, and with `move_slot` it moves
-the firm's four store slots. A division that loses its slot keeps its open store until its manager
-closes it. The head office pays no idle fee, and its reserve counts toward the
-firm score. The run ends once all four divisions have shut down. M-Form runs only
-with `--board-mode b1`.
+stores of every division. With `move_cash` and `move_slot` it moves bank money
+and the firm's four store slots between the divisions. It holds neither itself.
+A division that loses its slot keeps its open store until its manager closes it.
+The head office pays no idle fee. The run ends once all four divisions have shut
+down. M-Form runs only with `--board-mode b1`.
 
 [U-Form × B1](docs/specs/05-uform-order-gate.md) splits one firm by function: two
 Store Operators with up to two stores each, a Procurement Buyer, and a Treasury &

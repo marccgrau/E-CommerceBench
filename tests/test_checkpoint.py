@@ -22,7 +22,7 @@ ROSTERS = {
     ("u-form", "b3"): [key for key, _ in U_FORM_ROSTER],
 }
 PLAN = [{"product_id": SKU, "quantity": 2, "retail_price": 240}]
-MOVE = {"from_account": "manager_1", "to_account": HEAD_OFFICE}
+MOVE = {"from_account": "manager_1", "to_account": "manager_2"}
 DECISION = {"action": "avoid", "target_kind": "sku", "target_id": SKU}
 ACTIONS = [  # calls that a role may not make are refused, which has to survive a restart too
     call("open_store", OPEN),

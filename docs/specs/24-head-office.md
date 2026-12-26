@@ -26,7 +26,7 @@ Implementation specification for [Issue #24](https://github.com/marccgrau/E-Comm
 
 | File | Change |
 |---|---|
-| `tools/ecommerce_env.py:23, 80, 208–214, 370–382, 412–445, 633–640, 1836, 2633–2645, 2759, 2811–2817, 3100` | Form names, the reserve account, slots, the two moves, idle fee, insolvency (Sections 3.1 to 3.4) |
+| `tools/ecommerce_env.py:23, 80, 208–214, 370–382, 412–445, 633–640, 1836, 2633–2645, 2759, 2811–2817, 3100` | Form names, the head office's empty account, slots, the two moves, idle fee, insolvency (Sections 3.1 to 3.4) |
 | `tools/move_cash.py`, `tools/move_slot.py`, `tools/__init__.py:28` | **New** tools, registered below `BASE_TOOLS` as `HEAD_OFFICE_TOOLS` |
 | `agent/prompts.py:78–165` | Role texts (Section 3.6) |
 | `agent/ecommerce_agent.py:32, 104–200, 251–256` | Roster of five, form names, board check |
@@ -66,18 +66,18 @@ A property `env.divisional` replaces the checks for `"m-form"`. `M_FORM_IDS` sti
 
 | Agent | Role | Tools | Opens with |
 |---|---|---|---|
-| `head_office` | `head_office` | `move_cash`, `move_slot`, `board_post`, `board_read`, `operate_memory`, `finish_day` | ¥0 and no slot |
+| `head_office` | `head_office` | `move_cash`, `move_slot`, `board_post`, `board_read`, `operate_memory`, `finish_day` | Nothing |
 | `manager_1` to `manager_4` | `store_manager` | `BASE_TOOLS \| BOARD_TOOLS` (20) | ¥25,000 and one slot each |
 
 The order above is the canonical one. The firm keeps 20 calls a day, so each of the five agents has four. The first mover still rotates daily.
 
 The divisions start exactly as in the holding. Anything that differs later comes from the head office, or from having four calls instead of five.
 
-The head office has an `Account` like the others, called its reserve. It holds only bank money. `Account` gets `slots`, which is 1 for every manager in both forms and 0 for the head office. `store_limit` returns `self.account.slots` in the divisional forms.
+The head office holds no cash and no slots. It has an `Account` only because every agent needs one, and that account stays empty. `Account` gets `slots`, which is 1 for every manager in both forms and 0 for the head office. `store_limit` returns `self.account.slots` in the divisional forms.
 
 ### 3.3 The two tools
 
-Both take `from_account` and `to_account`, each one of the five agent IDs. `move_cash` also takes `amount` (¥).
+Both take `from_account` and `to_account`, each one of the four managers' IDs. `move_cash` also takes `amount` (¥).
 
 ```python
     def move_cash(self, source, target, amount):
@@ -111,16 +111,13 @@ In the M-Form, `open_store` explains the refusal: `Your division has {slots} sto
 
 - **Idle fee:** split among the active divisions. The head office pays none of it.
 - **Shutdown:** a division freezes after ten negative closes, as today. Money from the head office can prevent that, because the count restarts after a close that is not negative.
-- **End of the run:** `insolvent_at_close` is true when all four divisions are frozen, whatever is left in the reserve. The reserve counts toward the final assets.
-- The reserve can never be negative, so the head office never freezes.
+- **End of the run:** `insolvent_at_close` is true when all four divisions are frozen, and the head office does not matter for it.
 
 ### 3.5 Briefings
 
-The head office gets `day`, `of_days`, `date`, `calls_today` and the public `news` (`env.news_feed`, not the news of single divisions), plus:
+The head office gets `day`, `of_days`, `date`, `calls_today`, the public `news` (`env.news_feed`, not the news of single divisions) and, like every agent with a board, `board` with `unread_posts` and `total_posts`, plus:
 
 ```json
-"reserve": 5000.0,
-"store_slots": 0,
 "divisions": {
   "manager_1": {
     "bank_balance": 18706.61, "platform_wallet": 0.0, "pending_settlement": 420.0,
@@ -151,7 +148,7 @@ Your division starts with ¥{division_balance:,.2f}. Its wallet, inventory and 2
 
 Head office
 You are head_office, the head office of a firm with four divisions. Each division is run by one Store Manager (manager_1 to manager_4). You decide where the firm's cash and store slots go. The managers run the stores, and you cannot open, close, stock or price a store or talk to suppliers.
-`move_cash` moves money between two banks: those of the divisions and your own reserve, which starts at ¥0. `move_slot` moves one of the firm's four store slots. A slot you keep yourself stays unused. A division keeps its open stores until its manager closes them.
+`move_cash` moves money from the bank of one division to that of another. `move_slot` moves one of the firm's four store slots from one division to another. You hold no money and no slots yourself. A division keeps its open stores until its manager closes them.
 START OF DAY shows how every division is doing. Goods count as a cost in its result as soon as they are paid: `stock_at_cost` is what it has in stock, `on_order_at_cost` is paid but has not arrived yet. A division needs cash for goods, shipping and running costs. Starting on day 8, if the firm has no open stores, active divisions split one ¥{idle_penalty} daily fee. If a division's bank balance is negative at {unpaid_limit} closes in a row, it shuts down for good and its stock is lost. The run ends if all four shut down. The account figures in the business description are those of a division.
 You have four calls per day. Unused calls expire. Your 20 memos are private.
 {board}
@@ -172,7 +169,7 @@ You have four calls per day. Unused calls expire. Your 20 memos are private.
 ## 4. Behaviour & Invariants
 
 1. **Money is only moved.** A move leaves the firm's total unchanged, and each account's ledger still adds up to its balance.
-2. **There are always four slots**, held by the five accounts together.
+2. **There are always four slots**, held by the four divisions together.
 3. **Only the head office can move anything.** The managers do not have the tools, and a call gets `tool_not_allowed`.
 4. **Managers keep their autonomy.** The head office cannot see quotes, prices or memos, and it cannot trigger an operation.
 5. **Moves are visible.** The giver and the receiver see them in their next briefing. The head office can explain them on the board but does not have to.
@@ -199,17 +196,18 @@ No test needs the network. T3 to T9 go into `tests/test_head_office.py`.
 | T1 | After the rename commit, the full suite passes with only names changed in the tests |
 | T2 | `test_eval_and_stage0.py`: an old log with `m-form` and four accounts loads as `Holding × B1`. A new five-account log stays `M-Form × B1` |
 | T3 | A one-day run through `run.main`: five agents in order, four slots each, 20 turns, the right tools per role, ¥0 + 4 × ¥25,000. `none`, `b2` and `b3` raise an error |
-| T4 | Division → reserve → other division. Balances, ledgers and operations match, and the firm's total does not change. Taking the exact displayed balance works |
-| T5 | Refused without any change: same account, 0, more than the bank holds, a negative bank, a shut-down division, and a call by a manager |
+| T4 | Cash goes from one division to a second and on to a third. Balances, ledgers and operations match, and the firm's total does not change. Taking the exact displayed balance works |
+| T5 | Refused without any change: same account, 0, more than the bank holds, a negative bank, a shut-down division, the head office on either side, and a call by a manager |
 | T6 | `manager_1` has an open store and loses its slot. The store stays open and keeps selling. `manager_2`, now with two slots, can open its second store only after `manager_1` has closed. `manager_1` cannot reopen |
-| T7 | A slot kept by the head office is unused. The slot of a shut-down division can be moved away but not back. The slots always add up to four |
+| T7 | A division without a slot cannot open a store. The slot of a shut-down division can be moved away but not back. The slots always add up to four |
 | T8 | The report matches hand-computed values before and after a move, and `result_to_date` does not change through the move. Both managers see it the next day, once |
-| T9 | The idle fee is split by four. Money from the head office resets the negative days. With four frozen divisions and money in the reserve, the run ends as `bankruptcy` and the reserve counts |
+| T9 | The idle fee is split by four. Money from another division resets the negative days. With four frozen divisions, the run ends as `bankruptcy` |
 | T10 | A scripted M-Form run is valid. `cash_moves`, `cash_moved` and `slot_moves` match the script. Both new contrasts appear. `run_matrix.py` still plans eight cells |
 | T11 | `test_checkpoint.py`: `holding` instead of `m-form`, plus `("m-form", "b1")` with a move before the stop |
 
 ## 7. Handoff
 
+- **The head office first had a reserve of its own.** In the first two 90-day runs with `gpt-6-luna` (seed 20260122) it moved most of the firm's cash there and left it unused, up to ¥92,126. The reserve and the option to keep a slot were removed on 2026-12-24, after these results were known. Say so when reporting the M-Form.
 - **Do not update the server's code folder while a run there is open.** A run cannot be resumed after the code has changed.
 - Runs of the holding from before this change stay readable. For the structure comparison, all five structures are run again under one version of the code.
 - The planned comparison is Solo, Flat, Holding, M-Form and U-Form with the open board, 90 days and five seeds. With `gpt-6-luna` that is about $25. Like the 10-day test of the new cell (roughly $0.10), it needs the owner's yes.
