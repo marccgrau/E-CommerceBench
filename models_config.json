@@ -54,6 +54,12 @@
       "extra_body": {"provider": {"only": ["modal/fp8"], "allow_fallbacks": false}},
       "rates": {"version": "2026-12-23", "input": 0.06, "cached_input": 0.003, "output": 0.36}
     },
+    "mistral-5-nano": {
+      "provider": "openrouter",
+      "model_name": "mistralai/mistral-5-nano-20261217",
+      "extra_body": {"provider": {"only": ["mistral/zdr"], "allow_fallbacks": false}},
+      "rates": {"version": "2026-12-31", "input": 0.0525, "cached_input": 0.00625, "output": 0.15}
+    },
     "claude-fable-5": {
       "provider": "anthropic",
       "model_name": "claude-fable-5",
